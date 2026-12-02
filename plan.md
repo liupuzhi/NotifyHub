@@ -63,7 +63,7 @@
 - [x] **`PUT /api/v1/templates/{templateCode}`**（修改或启停消息模板）
   - **接口作用**：支持动态调整模板正文文案、优先级或启用/停用状态（为 V3 缓存刷新提供变更触发入口）。
   - **核心逻辑**：按 `templateCode` 更新 `msg_template` 记录。
-- [ ] **`POST /api/v1/messages/send`**（统一消息发送入口 — V1 同步直连版）
+- [x] **`POST /api/v1/messages/send`**（统一消息发送入口 — V1 同步直连版）
   - **接口作用**：上游业务系统（登录、交易、营销）触达用户的统一入口。
   - **核心逻辑**（V1 故意同步直连执行）：
     1. 入参校验（`bizId`、`templateCode`、`receiver`、`params`）。

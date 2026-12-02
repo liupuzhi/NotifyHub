@@ -20,3 +20,5 @@ notify:
   vendor:
     vendor-a-url: http://localhost:8081/mock/vendor-a/send
     vendor-b-url: http://localhost:8081/mock/vendor-b/send
+    connect-timeout-ms: 2000
+    read-timeout-ms: 5000

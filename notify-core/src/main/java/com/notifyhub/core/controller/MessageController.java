@@ -1,0 +1,31 @@
+package com.notifyhub.core.controller;
+
+import com.notifyhub.core.common.Result;
+import com.notifyhub.core.model.dto.MessageSendReq;
+import com.notifyhub.core.model.dto.MessageSendResp;
+import com.notifyhub.core.service.MessageService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 消息发送与查询接口。
+ */
+@RestController
+@RequestMapping("/api/v1/messages")
+@RequiredArgsConstructor
+public class MessageController {
+
+    private final MessageService messageService;
+
+    /**
+     * 统一消息发送入口（V1 同步直连版）。
+     */
+    @PostMapping("/send")
+    public Result<MessageSendResp> sendMessage(@Valid @RequestBody MessageSendReq req) {
+        return Result.success(messageService.sendMessage(req));
+    }
+}
