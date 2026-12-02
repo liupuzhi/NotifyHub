@@ -3,6 +3,7 @@ package com.notifyhub.core.service;
 import com.notifyhub.core.client.VendorClient;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.FailReasonHelper;
 import com.notifyhub.core.common.MsgStatus;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
@@ -14,7 +15,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
 import java.util.UUID;
 
@@ -29,7 +29,6 @@ public class MessageService {
     private static final int TEMPLATE_ENABLED_STATUS = 1;
     private static final String CHANNEL_SMS = "SMS";
     private static final String MESSAGE_ID_PREFIX = "MSG_";
-    private static final int MAX_FAIL_REASON_LENGTH = 255;
 
     private final MsgTemplateMapper msgTemplateMapper;
     private final MsgRecordMapper msgRecordMapper;
@@ -66,10 +65,9 @@ public class MessageService {
             throw ex;
         } catch (RuntimeException ex) {
             log.error("调用VENDOR_A发生未预期异常: messageId={}", messageId, ex);
-            String reason = truncate(ex.getMessage(), MAX_FAIL_REASON_LENGTH);
+            String reason = FailReasonHelper.normalize(ex.getMessage(), ErrorCode.VENDOR_CALL_FAILED.getMessage());
             markSendFailed(record.getId(), reason);
-            throw new BizException(ErrorCode.VENDOR_CALL_FAILED,
-                    StringUtils.hasText(reason) ? reason : ErrorCode.VENDOR_CALL_FAILED.getMessage());
+            throw new BizException(ErrorCode.VENDOR_CALL_FAILED, reason);
         }
     }
 
@@ -108,10 +106,7 @@ public class MessageService {
     }
 
     private void markSendFailed(Long recordId, String reason) {
-        String safeReason = truncate(
-                StringUtils.hasText(reason) ? reason : ErrorCode.VENDOR_CALL_FAILED.getMessage(),
-                MAX_FAIL_REASON_LENGTH
-        );
+        String safeReason = FailReasonHelper.normalize(reason, ErrorCode.VENDOR_CALL_FAILED.getMessage());
         try {
             MsgRecord toUpdate = MsgRecord.builder()
                     .id(recordId)
@@ -127,12 +122,5 @@ public class MessageService {
 
     private String generateMessageId() {
         return MESSAGE_ID_PREFIX + UUID.randomUUID().toString().replace("-", "");
-    }
-
-    private String truncate(String value, int maxLength) {
-        if (value == null || value.length() <= maxLength) {
-            return value;
-        }
-        return value.substring(0, maxLength);
     }
 }

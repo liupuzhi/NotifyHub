@@ -1,0 +1,213 @@
+package com.notifyhub.core.controller;
+
+import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.mapper.MsgRecordMapper;
+import com.notifyhub.core.model.entity.MsgRecord;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class CallbackControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private MsgRecordMapper msgRecordMapper;
+
+    @Test
+    void shouldUpdateStatusToDeliveredByMessageId() throws Exception {
+        insertRecord("MSG_CB_001", "BIZ_CB_001", "VA_CB_001", MsgStatus.VENDOR_ACCEPTED);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_001",
+                  "vendorMsgId": "VA_CB_001",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_001");
+        assertNotNull(updated);
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertEquals("VA_CB_001", updated.getVendorMsgId());
+        assertNull(updated.getFailReason());
+    }
+
+    @Test
+    void shouldUpdateStatusToDeliveredByVendorMsgIdOnly() throws Exception {
+        insertRecord("MSG_CB_002", "BIZ_CB_002", "VA_CB_002", MsgStatus.VENDOR_ACCEPTED);
+
+        String body = """
+                {
+                  "vendorMsgId": "VA_CB_002",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_002");
+        assertNotNull(updated);
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+    }
+
+    @Test
+    void shouldBackfillVendorMsgIdWhenInitiallyMissing() throws Exception {
+        insertRecord("MSG_CB_003", "BIZ_CB_003", null, MsgStatus.ACCEPTED);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_003",
+                  "vendorMsgId": "VA_CB_003",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_003");
+        assertNotNull(updated);
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertEquals("VA_CB_003", updated.getVendorMsgId());
+    }
+
+    @Test
+    void shouldUpdateStatusToFailedWithReasonAndDefaultFallback() throws Exception {
+        insertRecord("MSG_CB_004", "BIZ_CB_004", "VA_CB_004", MsgStatus.VENDOR_ACCEPTED);
+        insertRecord("MSG_CB_005", "BIZ_CB_005", "VA_CB_005", MsgStatus.VENDOR_ACCEPTED);
+
+        String bodyWithReason = """
+                {
+                  "messageId": "MSG_CB_004",
+                  "vendorMsgId": "VA_CB_004",
+                  "delivered": false,
+                  "failReason": "号码停机"
+                }
+                """;
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithReason))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord failedWithReason = msgRecordMapper.selectByMessageId("MSG_CB_004");
+        assertNotNull(failedWithReason);
+        assertEquals(MsgStatus.FAILED, failedWithReason.getStatus());
+        assertEquals("号码停机", failedWithReason.getFailReason());
+
+        String longReason = "r".repeat(300);
+        String bodyWithLongReason = String.format("""
+                {
+                  "vendorMsgId": "VA_CB_005",
+                  "delivered": false,
+                  "failReason": "%s"
+                }
+                """, longReason);
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithLongReason))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord failedWithTruncated = msgRecordMapper.selectByMessageId("MSG_CB_005");
+        assertNotNull(failedWithTruncated);
+        assertEquals(MsgStatus.FAILED, failedWithTruncated.getStatus());
+        assertEquals(255, failedWithTruncated.getFailReason().length());
+    }
+
+    @Test
+    void shouldUseDefaultFailReasonWhenOmitted() throws Exception {
+        insertRecord("MSG_CB_006", "BIZ_CB_006", "VA_CB_006", MsgStatus.VENDOR_ACCEPTED);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_006",
+                  "delivered": false
+                }
+                """;
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord failed = msgRecordMapper.selectByMessageId("MSG_CB_006");
+        assertNotNull(failed);
+        assertEquals(MsgStatus.FAILED, failed.getStatus());
+        assertEquals("外部通道投递失败", failed.getFailReason());
+    }
+
+    @Test
+    void shouldRejectMissingIdentifiersOrDeliveredFlag() throws Exception {
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"delivered\": true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messageId\": \"MSG_CB_001\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+    }
+
+    @Test
+    void shouldReturnNotFoundWhenMessageRecordDoesNotExist() throws Exception {
+        String body = """
+                {
+                  "messageId": "MSG_NOT_EXIST",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.MESSAGE_NOT_FOUND.getCode()));
+    }
+
+    private void insertRecord(String messageId, String bizId, String vendorMsgId, int status) {
+        msgRecordMapper.insert(MsgRecord.builder()
+                .messageId(messageId)
+                .bizId(bizId)
+                .templateCode("SMS_LOGIN_OTP")
+                .receiver("13800138000")
+                .renderedContent("您的登录验证码是 123456，5分钟内有效。")
+                .vendorCode("VENDOR_A")
+                .vendorMsgId(vendorMsgId)
+                .status(status)
+                .build());
+    }
+}

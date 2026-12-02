@@ -71,7 +71,7 @@
     3. 生成全局唯一 `messageId`，向 `msg_record` 插入初始记录（`status = 10` 已受理）。
     4. 使用 `RestClient` 同步 HTTP POST 调用 `mock-vendor` 的 `/mock/vendor-a/send`。
     5. 拿到外部流水号 `vendorMsgId` 后更新 `msg_record`（`status = 20` 通道已受理、`vendor_code = VENDOR_A`、`vendor_msg_id`），返回 `messageId`。
-- [ ] **`POST /api/v1/callback/sms`**（外部短信异步回执接口）
+- [x] **`POST /api/v1/callback/sms`**（外部短信异步回执接口）
   - **接口作用**：接收外部供应商异步推送的送达结果（成功送达或停机/空号等失败原因），补齐触达终态闭环。
   - **核心逻辑**：接收 `messageId`、`vendorMsgId`、`delivered`（是否送达）、`failReason`，按 `vendor_msg_id`（或 `message_id`）将 `msg_record` 状态更新为 `30`（已送达）或 `40`（终态失败）。
 - [ ] **`GET /api/v1/messages/{messageId}`**（客服按消息 ID 查单接口）

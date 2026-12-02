@@ -1,0 +1,27 @@
+package com.notifyhub.core.model.dto;
+
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+/**
+ * 外部短信异步回执回调请求参数。
+ */
+@Data
+public class SmsCallbackReq {
+
+    /** 中台全局唯一消息 ID */
+    @Size(max = 64, message = "messageId长度不能超过64")
+    private String messageId;
+
+    /** 供应商返回的外部流水号 */
+    @Size(max = 64, message = "vendorMsgId长度不能超过64")
+    private String vendorMsgId;
+
+    /** 是否送达成功：true-已送达(30)，false-终态失败(40) */
+    @NotNull(message = "delivered不能为空")
+    private Boolean delivered;
+
+    /** 失败原因（delivered=false 时生效） */
+    private String failReason;
+}
