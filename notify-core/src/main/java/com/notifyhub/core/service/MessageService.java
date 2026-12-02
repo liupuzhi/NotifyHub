@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.UUID;
 
@@ -69,6 +70,20 @@ public class MessageService {
             markSendFailed(record.getId(), reason);
             throw new BizException(ErrorCode.VENDOR_CALL_FAILED, reason);
         }
+    }
+
+    /**
+     * 按中台全局消息 ID 查询消息流水详情。
+     */
+    public MsgRecord getMessageById(String messageId) {
+        if (!StringUtils.hasText(messageId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "messageId不能为空");
+        }
+        MsgRecord record = msgRecordMapper.selectByMessageId(messageId.trim());
+        if (record == null) {
+            throw new BizException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+        return record;
     }
 
     private MsgTemplate loadAndValidateTemplate(String templateCode) {

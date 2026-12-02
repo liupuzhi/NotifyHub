@@ -30,6 +30,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -289,5 +290,46 @@ class MessageControllerTest {
         assertEquals(MsgStatus.FAILED, failed.getStatus());
         assertNotNull(failed.getFailReason());
         assertEquals(255, failed.getFailReason().length());
+    }
+
+    @Test
+    void shouldGetMessageDetailByMessageId() throws Exception {
+        msgRecordMapper.insert(MsgRecord.builder()
+                .messageId("MSG_QUERY_001")
+                .bizId("BIZ_QUERY_001")
+                .templateCode("SMS_LOGIN_OTP")
+                .receiver("13800138000")
+                .renderedContent("您的登录验证码是 334455，5分钟内有效。")
+                .vendorCode(VendorClient.VENDOR_A_CODE)
+                .vendorMsgId("VA_QUERY_001")
+                .status(MsgStatus.FAILED)
+                .failReason("用户停机")
+                .build());
+
+        mockMvc.perform(get("/api/v1/messages/{messageId}", "MSG_QUERY_001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.messageId").value("MSG_QUERY_001"))
+                .andExpect(jsonPath("$.data.bizId").value("BIZ_QUERY_001"))
+                .andExpect(jsonPath("$.data.templateCode").value("SMS_LOGIN_OTP"))
+                .andExpect(jsonPath("$.data.receiver").value("13800138000"))
+                .andExpect(jsonPath("$.data.renderedContent").value("您的登录验证码是 334455，5分钟内有效。"))
+                .andExpect(jsonPath("$.data.vendorCode").value("VENDOR_A"))
+                .andExpect(jsonPath("$.data.vendorMsgId").value("VA_QUERY_001"))
+                .andExpect(jsonPath("$.data.status").value(MsgStatus.FAILED))
+                .andExpect(jsonPath("$.data.failReason").value("用户停机"))
+                .andExpect(jsonPath("$.data.createTime").isNotEmpty())
+                .andExpect(jsonPath("$.data.updateTime").isNotEmpty());
+    }
+
+    @Test
+    void shouldReturnNotFoundOrBadRequestWhenQueryingInvalidMessageId() throws Exception {
+        mockMvc.perform(get("/api/v1/messages/{messageId}", "MSG_NOT_EXIST"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.MESSAGE_NOT_FOUND.getCode()));
+
+        mockMvc.perform(get("/api/v1/messages/{messageId}", "   "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
     }
 }

@@ -74,7 +74,7 @@
 - [x] **`POST /api/v1/callback/sms`**（外部短信异步回执接口）
   - **接口作用**：接收外部供应商异步推送的送达结果（成功送达或停机/空号等失败原因），补齐触达终态闭环。
   - **核心逻辑**：接收 `messageId`、`vendorMsgId`、`delivered`（是否送达）、`failReason`，按 `vendor_msg_id`（或 `message_id`）将 `msg_record` 状态更新为 `30`（已送达）或 `40`（终态失败）。
-- [ ] **`GET /api/v1/messages/{messageId}`**（客服按消息 ID 查单接口）
+- [x] **`GET /api/v1/messages/{messageId}`**（客服按消息 ID 查单接口）
   - **接口作用**：客服或业务方排障入口，输入 `messageId` 查询消息渲染后的文案、实际供应商及当前流转状态/失败原因。
 
 **模拟供应商 `mock-vendor`（端口 `8081`，3 个接口）：**
