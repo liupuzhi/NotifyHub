@@ -1,0 +1,22 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: notify-core
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://127.0.0.1:3306/notify_hub?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: 807523
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.notifyhub.core.model.entity
+  configuration:
+    map-underscore-to-camel-case: true
+
+notify:
+  vendor:
+    vendor-a-url: http://localhost:8081/mock/vendor-a/send
+    vendor-b-url: http://localhost:8081/mock/vendor-b/send

@@ -1,0 +1,27 @@
+package com.notifyhub.core.common;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
+/**
+ * 统一业务错误码枚举。
+ */
+@Getter
+@AllArgsConstructor
+public enum ErrorCode {
+
+    SUCCESS(0, "success"),
+    BAD_REQUEST(4001, "参数校验失败"),
+    TEMPLATE_NOT_FOUND(4002, "消息模板不存在"),
+    TEMPLATE_DISABLED(4003, "消息模板已停用"),
+    TEMPLATE_VAR_MISSING(4004, "模板占位符参数缺失"),
+    DUPLICATE_BIZ_ID(4005, "重复请求，请勿重复提交"),
+    BLACKLIST_INTERCEPTED(4006, "命中黑名单拦截"),
+    FREQ_LIMIT_EXCEEDED(4007, "触发发送频控限制"),
+    MESSAGE_NOT_FOUND(4008, "消息记录不存在"),
+    VENDOR_CALL_FAILED(5001, "外部通道调用失败"),
+    SYSTEM_ERROR(5000, "系统内部异常");
+
+    private final int code;
+    private final String message;
+}
