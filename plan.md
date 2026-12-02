@@ -60,7 +60,7 @@
 - [x] **`POST /api/v1/templates`**（新增消息模板）
   - **接口作用**：在平台录入消息文案、渠道类型与优先级，使上游业务方通过模板编码而非硬编码文案发消息。
   - **核心逻辑**：入参 `templateCode`、`channelType`（`SMS`/`EMAIL`）、`priority`（`1`-高优/`2`-低优）、`content`（含 `${key}` 占位符）、`status`（默认 `1` 启用），持久化写入 `msg_template`。
-- [ ] **`PUT /api/v1/templates/{templateCode}`**（修改或启停消息模板）
+- [x] **`PUT /api/v1/templates/{templateCode}`**（修改或启停消息模板）
   - **接口作用**：支持动态调整模板正文文案、优先级或启用/停用状态（为 V3 缓存刷新提供变更触发入口）。
   - **核心逻辑**：按 `templateCode` 更新 `msg_template` 记录。
 - [ ] **`POST /api/v1/messages/send`**（统一消息发送入口 — V1 同步直连版）
