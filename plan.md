@@ -57,7 +57,7 @@
 #### 1.1 接口开发清单（仅保留最小核心闭环，共 8 个接口）
 
 **中台主服务 `notify-core`（端口 `8080`，5 个接口）：**
-- [ ] **`POST /api/v1/templates`**（新增消息模板）
+- [x] **`POST /api/v1/templates`**（新增消息模板）
   - **接口作用**：在平台录入消息文案、渠道类型与优先级，使上游业务方通过模板编码而非硬编码文案发消息。
   - **核心逻辑**：入参 `templateCode`、`channelType`（`SMS`/`EMAIL`）、`priority`（`1`-高优/`2`-低优）、`content`（含 `${key}` 占位符）、`status`（默认 `1` 启用），持久化写入 `msg_template`。
 - [ ] **`PUT /api/v1/templates/{templateCode}`**（修改或启停消息模板）

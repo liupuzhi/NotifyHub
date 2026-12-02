@@ -19,6 +19,7 @@ public enum ErrorCode {
     BLACKLIST_INTERCEPTED(4006, "命中黑名单拦截"),
     FREQ_LIMIT_EXCEEDED(4007, "触发发送频控限制"),
     MESSAGE_NOT_FOUND(4008, "消息记录不存在"),
+    TEMPLATE_ALREADY_EXISTS(4009, "消息模板编码已存在"),
     VENDOR_CALL_FAILED(5001, "外部通道调用失败"),
     SYSTEM_ERROR(5000, "系统内部异常");
 
