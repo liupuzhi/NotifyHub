@@ -1,0 +1,30 @@
+package com.notifyhub.mock.controller;
+
+import com.notifyhub.mock.model.MockVendorType;
+import com.notifyhub.mock.model.dto.MockSendReq;
+import com.notifyhub.mock.model.dto.MockSendResp;
+import com.notifyhub.mock.service.MockVendorService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 模拟外部短信供应商接收接口。
+ */
+@RestController
+@RequestMapping("/mock")
+@RequiredArgsConstructor
+public class MockVendorController {
+
+    private final MockVendorService mockVendorService;
+
+    /**
+     * 模拟主短信供应商 VENDOR_A 收单接口。
+     */
+    @PostMapping("/vendor-a/send")
+    public MockSendResp sendViaVendorA(@RequestBody MockSendReq req) {
+        return mockVendorService.send(MockVendorType.VENDOR_A, req);
+    }
+}

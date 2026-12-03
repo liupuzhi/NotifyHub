@@ -7,3 +7,20 @@ spring:
 
 mock:
   callback-url: http://localhost:8080/api/v1/callback/sms
+  callback-connect-timeout-ms: 2000
+  callback-read-timeout-ms: 5000
+  callback-executor:
+    scheduler-threads: 2
+    core-pool-size: 16
+    max-pool-size: 64
+    queue-capacity: 50000
+  vendor-a:
+    delay-ms: 0
+    fail-rate: 0.0
+    callback-delay-ms: 200
+    callback-fail-rate: 0.0
+  vendor-b:
+    delay-ms: 0
+    fail-rate: 0.0
+    callback-delay-ms: 200
+    callback-fail-rate: 0.0

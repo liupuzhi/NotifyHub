@@ -78,7 +78,7 @@
   - **接口作用**：客服或业务方排障入口，输入 `messageId` 查询消息渲染后的文案、实际供应商及当前流转状态/失败原因。
 
 **模拟供应商 `mock-vendor`（端口 `8081`，3 个接口）：**
-- [ ] **`POST /mock/vendor-a/send`**（模拟主短信供应商 `VENDOR_A`）
+- [x] **`POST /mock/vendor-a/send`**（模拟主短信供应商 `VENDOR_A`）
   - **接口作用**：在本地零成本模拟主外部短信供应商，按配置制造网络慢响应或异常报错，并在受理后异步回执中台。
   - **核心逻辑**：按配置执行 `Thread.sleep(delayMs)`，按 `failRate` 概率抛 HTTP 500；若成功则返回 `vendorMsgId`（前缀 `VA_`），并在后台线程池按 `callbackDelayMs` 异步 POST 回调 `http://localhost:8080/api/v1/callback/sms`。
 - [ ] **`POST /mock/vendor-b/send`**（模拟备用短信供应商 `VENDOR_B`）
