@@ -233,4 +233,103 @@ class MockVendorControllerTest {
                         .content("{bad-json"))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void shouldUpdateConfigDynamicallyAndReturnStatsAcrossVendors() throws Exception {
+        MvcResult baselineResult = mockMvc.perform(post("/mock/config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedVendor").doesNotExist())
+                .andReturn();
+        JsonNode baseline = objectMapper.readTree(baselineResult.getResponse().getContentAsString()).path("vendors");
+        long beforeATotal = baseline.path("VENDOR_A").path("stats").path("totalRequests").asLong();
+        long beforeAFailed = baseline.path("VENDOR_A").path("stats").path("failedCount").asLong();
+        long beforeBTotal = baseline.path("VENDOR_B").path("stats").path("totalRequests").asLong();
+        long beforeBAccepted = baseline.path("VENDOR_B").path("stats").path("acceptedCount").asLong();
+        long beforeBDelivered = baseline.path("VENDOR_B").path("stats").path("callbackDeliveredCount").asLong();
+
+        mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "vendorCode": "VENDOR_A",
+                                  "delayMs": 15,
+                                  "failRate": 1.0
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedVendor").value("VENDOR_A"))
+                .andExpect(jsonPath("$.vendors.VENDOR_A.config.delayMs").value(15))
+                .andExpect(jsonPath("$.vendors.VENDOR_A.config.failRate").value(1.0))
+                .andExpect(jsonPath("$.vendors.VENDOR_A.config.callbackDelayMs").value(20))
+                .andExpect(jsonPath("$.vendors.VENDOR_A.config.callbackFailRate").value(0.0));
+
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_CFG_A_FAIL",
+                                  "receiver": "13800138000",
+                                  "content": "动态故障测试"
+                                }
+                                """))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_A"));
+
+        assertVendorSendAndDeliveredCallback("/mock/vendor-b/send", "MSG_CFG_B_OK", "VB_");
+
+        MvcResult pollResult = mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedVendor").doesNotExist())
+                .andReturn();
+
+        JsonNode after = objectMapper.readTree(pollResult.getResponse().getContentAsString()).path("vendors");
+        assertEquals(1L, after.path("VENDOR_A").path("stats").path("totalRequests").asLong() - beforeATotal);
+        assertEquals(1L, after.path("VENDOR_A").path("stats").path("failedCount").asLong() - beforeAFailed);
+        assertEquals(1L, after.path("VENDOR_B").path("stats").path("totalRequests").asLong() - beforeBTotal);
+        assertEquals(1L, after.path("VENDOR_B").path("stats").path("acceptedCount").asLong() - beforeBAccepted);
+
+        long deliveredDelta = 0L;
+        for (int attempt = 0; attempt < 50; attempt++) {
+            JsonNode snapshot = objectMapper.readTree(mockMvc.perform(post("/mock/config"))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()).path("vendors");
+            deliveredDelta = snapshot.path("VENDOR_B").path("stats").path("callbackDeliveredCount").asLong() - beforeBDelivered;
+            if (deliveredDelta == 1L) {
+                break;
+            }
+            Thread.sleep(20L);
+        }
+        assertEquals(1L, deliveredDelta);
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenConfigRequestIsInvalid() throws Exception {
+        mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vendorCode\":\"VENDOR_C\",\"delayMs\":10}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"delayMs\":100}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vendorCode\":\"VENDOR_A\",\"failRate\":1.2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vendorCode\":\"VENDOR_B\",\"delayMs\":-5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+    }
 }

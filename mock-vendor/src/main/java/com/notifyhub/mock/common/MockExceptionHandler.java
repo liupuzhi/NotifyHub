@@ -27,4 +27,14 @@ public class MockExceptionHandler {
                         "message", ex.getMessage()
                 ));
     }
+
+    /**
+     * 处理配置参数校验异常，返回 HTTP 400。
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException ex) {
+        log.warn("模拟供应商配置参数非法: message={}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("message", ex.getMessage()));
+    }
 }

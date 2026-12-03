@@ -1,6 +1,8 @@
 package com.notifyhub.mock.controller;
 
 import com.notifyhub.mock.model.MockVendorType;
+import com.notifyhub.mock.model.dto.MockConfigReq;
+import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
 import com.notifyhub.mock.service.MockVendorService;
@@ -34,5 +36,13 @@ public class MockVendorController {
     @PostMapping("/vendor-b/send")
     public MockSendResp sendViaVendorB(@RequestBody MockSendReq req) {
         return mockVendorService.send(MockVendorType.VENDOR_B, req);
+    }
+
+    /**
+     * 动态修改模拟供应商故障注入配置并返回当前配置与统计计数。
+     */
+    @PostMapping("/config")
+    public MockConfigResp configure(@RequestBody(required = false) MockConfigReq req) {
+        return mockVendorService.updateOrGetConfig(req);
     }
 }

@@ -1,7 +1,10 @@
 package com.notifyhub.mock.model;
 
+import com.notifyhub.mock.model.dto.VendorStatsSnapshot;
+
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 /**
  * 单个模拟供应商的线程安全运行时配置与统计状态。
@@ -35,6 +38,27 @@ public class VendorRuntimeState {
 
     public void updateConfig(VendorConfigSnapshot newConfig) {
         configRef.set(newConfig);
+    }
+
+    /**
+     * 原子合并更新配置快照，避免并发部分更新互相覆盖。
+     */
+    public VendorConfigSnapshot updateConfig(UnaryOperator<VendorConfigSnapshot> updater) {
+        return configRef.updateAndGet(updater);
+    }
+
+    /**
+     * 采集当前累计接单与回执统计计数快照。
+     */
+    public VendorStatsSnapshot snapshotStats() {
+        return new VendorStatsSnapshot(
+                totalRequests.get(),
+                acceptedCount.get(),
+                failedCount.get(),
+                callbackDeliveredCount.get(),
+                callbackUndeliveredCount.get(),
+                callbackErrorCount.get()
+        );
     }
 
     public long incrementTotalRequests() {

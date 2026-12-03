@@ -5,8 +5,11 @@ import com.notifyhub.mock.config.MockVendorProperties;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
+import com.notifyhub.mock.model.dto.MockConfigReq;
+import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
+import com.notifyhub.mock.model.dto.VendorStatusResp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -143,5 +147,66 @@ class MockVendorServiceTest {
                 eq(respB.getVendorMsgId()),
                 eq(stateB.getConfig())
         );
+    }
+
+    @Test
+    void shouldPartiallyUpdateVendorConfigAndPreserveUnchangedFields() {
+        MockConfigResp resp = mockVendorService.updateOrGetConfig(MockConfigReq.builder()
+                .vendorCode("  vendor_a  ")
+                .delayMs(500L)
+                .failRate(0.8)
+                .build());
+
+        assertEquals("VENDOR_A", resp.getUpdatedVendor());
+        VendorStatusResp vendorA = resp.getVendors().get("VENDOR_A");
+        assertNotNull(vendorA);
+        assertEquals(new VendorConfigSnapshot(500L, 0.8, 200L, 0.0), vendorA.getConfig());
+
+        VendorStatusResp vendorB = resp.getVendors().get("VENDOR_B");
+        assertNotNull(vendorB);
+        assertEquals(new VendorConfigSnapshot(0L, 0.0, 200L, 0.0), vendorB.getConfig());
+    }
+
+    @Test
+    void shouldReturnCurrentConfigsAndStatsWithoutUpdatingWhenFieldsOmitted() {
+        mockVendorService.send(MockVendorType.VENDOR_A, new MockSendReq("MSG_STAT_1", "13800138000", "ok"));
+        mockVendorService.updateOrGetConfig(MockConfigReq.builder()
+                .vendorCode("VENDOR_A")
+                .failRate(1.0)
+                .build());
+        assertThrows(MockVendorException.class,
+                () -> mockVendorService.send(MockVendorType.VENDOR_A, new MockSendReq("MSG_STAT_2", "13800138000", "fail")));
+
+        MockConfigResp queryNullResp = mockVendorService.updateOrGetConfig(null);
+        assertNull(queryNullResp.getUpdatedVendor());
+        VendorStatusResp vendorA = queryNullResp.getVendors().get("VENDOR_A");
+        assertEquals(2, vendorA.getStats().totalRequests());
+        assertEquals(1, vendorA.getStats().acceptedCount());
+        assertEquals(1, vendorA.getStats().failedCount());
+
+        MockConfigResp queryVendorOnlyResp = mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_B").build());
+        assertNull(queryVendorOnlyResp.getUpdatedVendor());
+    }
+
+    @Test
+    void shouldRejectInvalidConfigWithoutMutatingExistingConfig() {
+        VendorConfigSnapshot initial = new VendorConfigSnapshot(100L, 0.2, 200L, 0.1);
+        mockVendorService.getState(MockVendorType.VENDOR_A).updateConfig(initial);
+
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_C").delayMs(10L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().delayMs(10L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_A").delayMs(-1L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_A").failRate(1.5).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_A").callbackDelayMs(-10L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.updateOrGetConfig(
+                MockConfigReq.builder().vendorCode("VENDOR_A").callbackFailRate(-0.1).build()));
+
+        assertEquals(initial, mockVendorService.getState(MockVendorType.VENDOR_A).getConfig());
     }
 }

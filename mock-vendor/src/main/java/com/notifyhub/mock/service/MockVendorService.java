@@ -6,14 +6,18 @@ import com.notifyhub.mock.config.MockVendorProperties;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
+import com.notifyhub.mock.model.dto.MockConfigReq;
+import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
+import com.notifyhub.mock.model.dto.VendorStatusResp;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -72,6 +76,20 @@ public class MockVendorService {
     }
 
     /**
+     * 动态修改指定供应商配置（未传字段保持原值），并返回所有供应商最新配置与累计统计计数。
+     */
+    public MockConfigResp updateOrGetConfig(MockConfigReq req) {
+        String updatedVendor = applyConfigUpdateIfPresent(req);
+        Map<String, VendorStatusResp> vendors = new LinkedHashMap<>();
+        for (MockVendorType vendorType : MockVendorType.values()) {
+            VendorRuntimeState state = getState(vendorType);
+            vendors.put(vendorType.getCode(),
+                    new VendorStatusResp(vendorType.getCode(), state.getConfig(), state.snapshotStats()));
+        }
+        return new MockConfigResp(updatedVendor, vendors);
+    }
+
+    /**
      * 获取指定供应商的运行时状态（含配置快照与统计计数）。
      */
     public VendorRuntimeState getState(MockVendorType vendorType) {
@@ -104,5 +122,38 @@ public class MockVendorService {
             return null;
         }
         return value.trim();
+    }
+
+    private String applyConfigUpdateIfPresent(MockConfigReq req) {
+        if (req == null) {
+            return null;
+        }
+        boolean hasVendorCode = StringUtils.hasText(req.getVendorCode());
+        boolean hasUpdates = req.hasConfigUpdates();
+        if (!hasVendorCode) {
+            if (hasUpdates) {
+                throw new IllegalArgumentException("修改配置时必须指定vendorCode (VENDOR_A 或 VENDOR_B)");
+            }
+            return null;
+        }
+
+        MockVendorType vendorType = MockVendorType.fromCode(req.getVendorCode());
+        if (!hasUpdates) {
+            return null;
+        }
+
+        VendorRuntimeState state = getState(vendorType);
+        VendorConfigSnapshot updated = state.updateConfig(current -> mergeConfig(current, req));
+        log.info("更新模拟供应商配置: vendor={}, config={}", vendorType.getCode(), updated);
+        return vendorType.getCode();
+    }
+
+    private VendorConfigSnapshot mergeConfig(VendorConfigSnapshot current, MockConfigReq req) {
+        return new VendorConfigSnapshot(
+                req.getDelayMs() != null ? req.getDelayMs() : current.delayMs(),
+                req.getFailRate() != null ? req.getFailRate() : current.failRate(),
+                req.getCallbackDelayMs() != null ? req.getCallbackDelayMs() : current.callbackDelayMs(),
+                req.getCallbackFailRate() != null ? req.getCallbackFailRate() : current.callbackFailRate()
+        );
     }
 }
