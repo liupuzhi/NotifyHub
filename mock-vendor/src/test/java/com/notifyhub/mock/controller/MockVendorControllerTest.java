@@ -69,6 +69,7 @@ class MockVendorControllerTest {
         }
         registry.add("mock.callback-url", () -> "http://127.0.0.1:" + callbackPort + "/api/v1/callback/sms");
         registry.add("mock.vendor-a.callback-delay-ms", () -> "20");
+        registry.add("mock.vendor-b.callback-delay-ms", () -> "20");
     }
 
     @AfterAll
@@ -82,21 +83,73 @@ class MockVendorControllerTest {
     @BeforeEach
     void resetState() {
         receivedCallbacks.clear();
-        mockVendorService.getState(MockVendorType.VENDOR_A)
-                .updateConfig(new VendorConfigSnapshot(0L, 0.0, 20L, 0.0));
+        for (MockVendorType vendorType : MockVendorType.values()) {
+            mockVendorService.getState(vendorType)
+                    .updateConfig(new VendorConfigSnapshot(0L, 0.0, 20L, 0.0));
+        }
     }
 
     @Test
     void shouldReturnVendorMsgIdAndTriggerAsyncDeliveredCallback() throws Exception {
-        String body = """
+        assertVendorSendAndDeliveredCallback("/mock/vendor-a/send", "MSG_IT_001", "VA_");
+    }
+
+    @Test
+    void shouldReturnVendorBMsgIdAndTriggerAsyncDeliveredCallback() throws Exception {
+        assertVendorSendAndDeliveredCallback("/mock/vendor-b/send", "MSG_IT_B_001", "VB_");
+    }
+
+    @Test
+    void shouldIsolateVendorBFromVendorAFailureAndSupportVendorBErrorInjection() throws Exception {
+        mockVendorService.getState(MockVendorType.VENDOR_A)
+                .updateConfig(new VendorConfigSnapshot(0L, 1.0, 20L, 0.0));
+
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_IT_ISOLATION_A",
+                                  "receiver": "13800138000",
+                                  "content": "主通道失败"
+                                }
+                                """))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_A"));
+
+        assertVendorSendAndDeliveredCallback("/mock/vendor-b/send", "MSG_IT_ISOLATION_B", "VB_");
+
+        receivedCallbacks.clear();
+        mockVendorService.getState(MockVendorType.VENDOR_B)
+                .updateConfig(new VendorConfigSnapshot(0L, 1.0, 20L, 0.0));
+
+        mockMvc.perform(post("/mock/vendor-b/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_IT_B_500",
+                                  "receiver": "13800138000",
+                                  "content": "备用通道失败"
+                                }
+                                """))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_B"));
+
+        Thread.sleep(60L);
+        assertTrue(receivedCallbacks.isEmpty(), "VENDOR_B HTTP 500 拒单后不应发送异步回调");
+    }
+
+    private void assertVendorSendAndDeliveredCallback(String endpoint,
+                                                      String messageId,
+                                                      String expectedPrefix) throws Exception {
+        String body = String.format("""
                 {
-                  "messageId": "MSG_IT_001",
+                  "messageId": "%s",
                   "receiver": "13800138000",
                   "content": "您的登录验证码是 123456，5分钟内有效。"
                 }
-                """;
+                """, messageId);
 
-        MvcResult result = mockMvc.perform(post("/mock/vendor-a/send")
+        MvcResult result = mockMvc.perform(post(endpoint)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isOk())
@@ -105,13 +158,13 @@ class MockVendorControllerTest {
 
         JsonNode respNode = objectMapper.readTree(result.getResponse().getContentAsString());
         String vendorMsgId = respNode.path("vendorMsgId").asText();
-        assertTrue(vendorMsgId.startsWith("VA_"));
+        assertTrue(vendorMsgId.startsWith(expectedPrefix));
 
         String callbackBody = receivedCallbacks.poll(3, TimeUnit.SECONDS);
         assertNotNull(callbackBody, "未收到预期的异步回执回调");
 
         JsonNode callbackNode = objectMapper.readTree(callbackBody);
-        assertEquals("MSG_IT_001", callbackNode.path("messageId").asText());
+        assertEquals(messageId, callbackNode.path("messageId").asText());
         assertEquals(vendorMsgId, callbackNode.path("vendorMsgId").asText());
         assertTrue(callbackNode.path("delivered").asBoolean());
         assertTrue(callbackNode.path("failReason").isNull());

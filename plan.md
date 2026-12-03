@@ -81,7 +81,7 @@
 - [x] **`POST /mock/vendor-a/send`**（模拟主短信供应商 `VENDOR_A`）
   - **接口作用**：在本地零成本模拟主外部短信供应商，按配置制造网络慢响应或异常报错，并在受理后异步回执中台。
   - **核心逻辑**：按配置执行 `Thread.sleep(delayMs)`，按 `failRate` 概率抛 HTTP 500；若成功则返回 `vendorMsgId`（前缀 `VA_`），并在后台线程池按 `callbackDelayMs` 异步 POST 回调 `http://localhost:8080/api/v1/callback/sms`。
-- [ ] **`POST /mock/vendor-b/send`**（模拟备用短信供应商 `VENDOR_B`）
+- [x] **`POST /mock/vendor-b/send`**（模拟备用短信供应商 `VENDOR_B`）
   - **接口作用**：模拟备用外部短信通道，拥有独立延迟与报错率配置（供 V4 熔断切流演练使用）。
 - [ ] **`POST /mock/config`**（动态故障注入配置接口）
   - **接口作用**：免重启动态修改 `VENDOR_A` / `VENDOR_B` 的 `delayMs`、`failRate`、`callbackDelayMs`、`callbackFailRate`，并返回修改后的当前配置与累计接单统计计数，支撑全部异常演练。

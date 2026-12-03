@@ -27,4 +27,12 @@ public class MockVendorController {
     public MockSendResp sendViaVendorA(@RequestBody MockSendReq req) {
         return mockVendorService.send(MockVendorType.VENDOR_A, req);
     }
+
+    /**
+     * 模拟备用短信供应商 VENDOR_B 收单接口。
+     */
+    @PostMapping("/vendor-b/send")
+    public MockSendResp sendViaVendorB(@RequestBody MockSendReq req) {
+        return mockVendorService.send(MockVendorType.VENDOR_B, req);
+    }
 }

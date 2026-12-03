@@ -109,4 +109,39 @@ class MockVendorServiceTest {
         assertEquals(1, state.getAcceptedCount());
         assertEquals(0, state.getFailedCount());
     }
+
+    @Test
+    void shouldIsolateConfigAndCountersBetweenVendorAAndVendorB() {
+        VendorRuntimeState stateA = mockVendorService.getState(MockVendorType.VENDOR_A);
+        VendorRuntimeState stateB = mockVendorService.getState(MockVendorType.VENDOR_B);
+        stateA.updateConfig(new VendorConfigSnapshot(0L, 1.0, 200L, 0.0));
+        stateB.updateConfig(new VendorConfigSnapshot(0L, 0.0, 100L, 0.0));
+
+        MockVendorException exA = assertThrows(MockVendorException.class,
+                () -> mockVendorService.send(MockVendorType.VENDOR_A,
+                        new MockSendReq("MSG_A_FAIL", "13800138000", "hi")));
+        assertEquals(MockVendorType.VENDOR_A, exA.getVendorType());
+
+        MockSendResp respB = mockVendorService.send(MockVendorType.VENDOR_B,
+                new MockSendReq("  MSG_B_OK  ", "13900139000", "backup sms"));
+
+        assertNotNull(respB.getVendorMsgId());
+        assertTrue(respB.getVendorMsgId().startsWith("VB_"));
+        assertTrue(respB.getVendorMsgId().length() <= 64);
+
+        assertEquals(1, stateA.getTotalRequests());
+        assertEquals(0, stateA.getAcceptedCount());
+        assertEquals(1, stateA.getFailedCount());
+
+        assertEquals(1, stateB.getTotalRequests());
+        assertEquals(1, stateB.getAcceptedCount());
+        assertEquals(0, stateB.getFailedCount());
+
+        verify(callbackDispatcher).scheduleCallback(
+                eq(stateB),
+                eq("MSG_B_OK"),
+                eq(respB.getVendorMsgId()),
+                eq(stateB.getConfig())
+        );
+    }
 }
