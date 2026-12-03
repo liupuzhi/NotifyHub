@@ -22,3 +22,9 @@ notify:
     vendor-b-url: http://localhost:8081/mock/vendor-b/send
     connect-timeout-ms: 2000
     read-timeout-ms: 5000
+
+rocketmq:
+  name-server: 127.0.0.1:9876
+  producer:
+    group: notify-core-producer
+    send-message-timeout: 3000

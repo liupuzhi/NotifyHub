@@ -135,7 +135,47 @@
   - **改造后接口作用**：从“同步阻塞等待第三方 HTTP 返回”转变为“责任链前置校验（含敏感词、占位符与计费条数拦截）+ 写入初始记录 + 按优先级投递 RocketMQ 后立刻返回 `messageId`”，使上游响应脱离外部通道耗时影响，同时支持 `SMS` 和 `EMAIL`（日志模拟）双渠道扩展。
 
 #### 2.2 核心重构与中间件落地
-- [ ] 在 `notify-core/pom.xml` 引入 `org.apache.rocketmq:rocketmq-spring-boot-starter:2.3.1`，并在 `application.yml` 配置 NameServer（本地可用 `podman` 或二进制包启动 RocketMQ 单机版）。
+- [x] 在 `notify-core/pom.xml` 引入 `org.apache.rocketmq:rocketmq-spring-boot-starter:2.3.1`，并在 `application.yml` 配置 NameServer（本地可用 `podman` 或二进制包启动 RocketMQ 单机版）。
+
+  **RocketMQ 本地启动（podman，已验证）**
+
+  环境已存在 `rocketmq-net` 网络与 `apache/rocketmq:5.1.4` 镜像，直接复用现成容器：
+
+  ```bash
+  podman start rocketmq-namesrv rocketmq-broker
+  podman ps --format '{{.Names}} | {{.Status}} | {{.Ports}}'
+  # 校验 clusterList 能看到 broker-a（Addr 为 127.0.0.1:10911，已映射到宿主机）
+  podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
+  ```
+
+  首次从零创建时可参考（broker 需固定在 `rocketmq-net` 内并通过容器名找 NameServer）：
+
+  ```bash
+  podman network create rocketmq-net
+  podman run -d --name rocketmq-namesrv --network rocketmq-net -p 9876:9876 \
+    apache/rocketmq:5.1.4 sh mqnamesrv
+  podman run -d --name rocketmq-broker --network rocketmq-net \
+    -p 10909:10909 -p 10911:10911 -p 10912:10912 \
+    apache/rocketmq:5.1.4 sh mqbroker -n rocketmq-namesrv:9876 \
+    -c /home/rocketmq/rocketmq-5.1.4/conf/broker.conf
+  ```
+
+  `notify-core` 配置（`application.yml`）：
+
+  ```yaml
+  rocketmq:
+    name-server: 127.0.0.1:9876
+    producer:
+      group: notify-core-producer
+      send-message-timeout: 3000
+  ```
+
+  **验证结果（2026-12-03）**
+  - 依赖树：`rocketmq-spring-boot-starter:2.3.1` → `rocketmq-spring-boot:2.3.1` → `rocketmq-client:5.3.0`，已打入 fat jar。
+  - 连通性：临时探针测试 `syncSend` 返回 `SEND_OK`，broker `topicStatus` 显示消息 offset 已推进（探针 topic 与测试代码验证后已删除）。
+  - 启动验证：`a producer (notify-core-producer) init on namesrv 127.0.0.1:9876`，启动耗时 2.9s，零 ERROR。
+  - 回归：`notify-core` 全量 37 个测试通过。
+  - 已知告警（可忽略）：`BeanPostProcessorChecker` 提示 starter 的 `ListenerContainerConfiguration` 等 bean 不参与自动代理，属 starter 2.3.1 与 Spring Boot 3.4.x 组合的常规告警，不影响 producer 使用；`rocketmq-logback-classic` 与 Spring Boot 自带 logback 并存但未产生冲突。
 - [ ] 在 `ErrorCode` 补充 `SENSITIVE_WORD_INTERCEPTED`、`SMS_BILLING_LIMIT_EXCEEDED`（并清理不再使用的 `FREQ_LIMIT_EXCEEDED` 枚举）。
 - [ ] **责任链模式重构发送链路**（`chain/` 包，按序执行 5 个节点）：
   1. `ParamCheckHandler`：基础非空与接收人格式校验。
