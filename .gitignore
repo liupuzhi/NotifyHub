@@ -29,3 +29,7 @@ logs/
 # Local configs
 application-local.yml
 application-local.properties
+
+# JMeter raw results & HTML reports (keep .jmx scripts; reports are ~3MB each of static assets)
+jmeter/*.jtl
+jmeter/report_*/
