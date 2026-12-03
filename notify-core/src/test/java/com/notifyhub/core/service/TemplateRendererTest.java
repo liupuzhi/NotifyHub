@@ -9,7 +9,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TemplateRendererTest {
 
@@ -53,6 +55,13 @@ class TemplateRendererTest {
         BizException emptyVarEx = assertThrows(BizException.class,
                 () -> TemplateRenderer.render("验证码：${}", Map.of("code", "1234")));
         assertEquals(ErrorCode.TEMPLATE_VAR_MISSING.getCode(), emptyVarEx.getCode());
+    }
+
+    @Test
+    void shouldDetectUnresolvedPlaceholder() {
+        assertTrue(TemplateRenderer.containsUnresolvedPlaceholder("残留 ${code} 占位符"));
+        assertFalse(TemplateRenderer.containsUnresolvedPlaceholder("全部替换完成 123456"));
+        assertFalse(TemplateRenderer.containsUnresolvedPlaceholder(null));
     }
 
     @Test

@@ -177,7 +177,7 @@
   - 回归：`notify-core` 全量 37 个测试通过。
   - 已知告警（可忽略）：`BeanPostProcessorChecker` 提示 starter 的 `ListenerContainerConfiguration` 等 bean 不参与自动代理，属 starter 2.3.1 与 Spring Boot 3.4.x 组合的常规告警，不影响 producer 使用；`rocketmq-logback-classic` 与 Spring Boot 自带 logback 并存但未产生冲突。
 - [x] 在 `ErrorCode` 补充 `SENSITIVE_WORD_INTERCEPTED`、`SMS_BILLING_LIMIT_EXCEEDED`（并清理不再使用的 `FREQ_LIMIT_EXCEEDED` 枚举）。
-- [ ] **责任链模式重构发送链路**（`chain/` 包，按序执行 5 个节点）：
+- [x] **责任链模式重构发送链路**（`chain/` 包，按序执行 5 个节点）：
   1. `ParamCheckHandler`：基础非空与接收人格式校验。
   2. `TemplateRenderHandler`：校验模板存在与启用状态，复用/强化 `TemplateRenderer`（占位符参数强校验 + 渲染后二次检查不允许残留未替换 `${...}`）。
   3. `SensitiveWordAndBillingHandler`（**DFA 敏感词 + 计费预估护栏**）：
@@ -185,6 +185,31 @@
      - **短信拆分计费预估**：按运营商标准计算预计计费条数（单条长度 `<= 70` 字符计 1 条，长短信按 `67` 字符/条向上取整；纯 ASCII 可按 `140`/`134` 或统一保守按 `70`/`67` 口径），超过配置上限（如 `maxSmsSegments = 3`）即触发资损拦截。
   4. `BlacklistHandler`：V2 先留空壳直接放行（V3 接入 Redis Set）。
   5. `MqDispatchHandler`：写入 `msg_record`（`status = 10`），按优先级路由投递到 RocketMQ，随后立刻向上游返回。
+
+  **实现结构**
+
+  | 类 | 职责 |
+  | :--- | :--- |
+  | `chain/SendHandler` | 抽象节点，`next()` 链式装配 + `proceed()` 调用后继 |
+  | `chain/SendContext` | 链路上下文，携带 `bizId`/`receiver`/模板/渲染文案/计费条数/`messageId` |
+  | `chain/SendChainConfig` | 装配 `ParamCheck → TemplateRender → SensitiveWordAndBilling → Blacklist → MqDispatch` |
+  | `risk/SensitiveWordFilter` | 前缀树 DFA，`@PostConstruct` 加载 `classpath:sensitive-words.txt`，`firstHit()` 返回最左侧命中词 |
+  | `risk/SmsBillingCalculator` | `<=70` 计 1 条，超出按 `67`/条向上取整，`max-segments` 可配置 |
+  | `mq/MqTopics`、`mq/MessageDispatchTask` | 主题常量与投递任务体 |
+  | `service/MessageService` | 只负责驱动责任链并返回 `messageId`，不再直连供应商 |
+
+  **验证结果（2026-12-03，真实 RocketMQ + MySQL）**
+
+  | 请求 | 响应 |
+  | :--- | :--- |
+  | 高优短信（`SMS_LOGIN_OTP`，priority=1） | `code=0`，`status=10`，落入 `MSG_SMS_HIGH_TOPIC` |
+  | 低优短信（priority=2） | `code=0`，`status=10`，落入 `MSG_SMS_LOW_TOPIC` |
+  | 邮件模板（`EMAIL`） | `code=0`，`status=10`，落入 `MSG_EMAIL_TOPIC` |
+  | 正文含「赌博」 | `code=4007`，`触发敏感词拦截: 赌博` |
+  | 300 字正文 | `code=4010`，`短信预计计费条数 5 超出上限 3` |
+  | 手机号 `12345` | `code=4001`，`手机号格式不正确: 12345` |
+
+  `mqadmin topicStatus` 确认三个 Topic 的队列 offset 均已推进；`msg_record` 落库行 `status=10` 且 `vendor_code` 为空，证明发送入口已完全脱离同步供应商调用。全量测试 50 个通过（新增 DFA 6 个、计费 4 个、责任链拦截 4 个用例）。
 - [ ] **策略模式 + RocketMQ 双维度物理隔离与自定义线程池**：
   - 拆分 `MSG_SMS_HIGH_TOPIC`（高优实时短信）、`MSG_SMS_LOW_TOPIC`（低优营销短信）、`MSG_EMAIL_TOPIC`（邮件）。
   - 在 `ThreadPoolConfig` 为高优与低优消费者组分别创建独立的 `ThreadPoolExecutor`（明确核心线程数、最大线程数、有界队列容量、拒绝策略）。

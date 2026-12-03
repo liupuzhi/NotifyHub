@@ -19,6 +19,16 @@ public final class TemplateRenderer {
     }
 
     /**
+     * 判断文本中是否仍残留 ${...} 形式的未替换占位符。
+     */
+    public static boolean containsUnresolvedPlaceholder(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        return PLACEHOLDER_PATTERN.matcher(text).find();
+    }
+
+    /**
      * 渲染模板中的 ${key} 占位符并校验无缺失变量及长度限制。
      */
     public static String render(String templateContent, Map<String, Object> params) {
