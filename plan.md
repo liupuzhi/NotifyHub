@@ -176,7 +176,7 @@
   - 启动验证：`a producer (notify-core-producer) init on namesrv 127.0.0.1:9876`，启动耗时 2.9s，零 ERROR。
   - 回归：`notify-core` 全量 37 个测试通过。
   - 已知告警（可忽略）：`BeanPostProcessorChecker` 提示 starter 的 `ListenerContainerConfiguration` 等 bean 不参与自动代理，属 starter 2.3.1 与 Spring Boot 3.4.x 组合的常规告警，不影响 producer 使用；`rocketmq-logback-classic` 与 Spring Boot 自带 logback 并存但未产生冲突。
-- [ ] 在 `ErrorCode` 补充 `SENSITIVE_WORD_INTERCEPTED`、`SMS_BILLING_LIMIT_EXCEEDED`（并清理不再使用的 `FREQ_LIMIT_EXCEEDED` 枚举）。
+- [x] 在 `ErrorCode` 补充 `SENSITIVE_WORD_INTERCEPTED`、`SMS_BILLING_LIMIT_EXCEEDED`（并清理不再使用的 `FREQ_LIMIT_EXCEEDED` 枚举）。
 - [ ] **责任链模式重构发送链路**（`chain/` 包，按序执行 5 个节点）：
   1. `ParamCheckHandler`：基础非空与接收人格式校验。
   2. `TemplateRenderHandler`：校验模板存在与启用状态，复用/强化 `TemplateRenderer`（占位符参数强校验 + 渲染后二次检查不允许残留未替换 `${...}`）。

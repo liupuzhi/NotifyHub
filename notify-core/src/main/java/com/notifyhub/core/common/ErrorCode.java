@@ -17,9 +17,10 @@ public enum ErrorCode {
     TEMPLATE_VAR_MISSING(4004, "模板占位符参数缺失"),
     DUPLICATE_BIZ_ID(4005, "重复请求，请勿重复提交"),
     BLACKLIST_INTERCEPTED(4006, "命中黑名单拦截"),
-    FREQ_LIMIT_EXCEEDED(4007, "触发发送频控限制"),
+    SENSITIVE_WORD_INTERCEPTED(4007, "触发敏感词拦截"),
     MESSAGE_NOT_FOUND(4008, "消息记录不存在"),
     TEMPLATE_ALREADY_EXISTS(4009, "消息模板编码已存在"),
+    SMS_BILLING_LIMIT_EXCEEDED(4010, "短信计费条数超出上限"),
     VENDOR_CALL_FAILED(5001, "外部通道调用失败"),
     SYSTEM_ERROR(5000, "系统内部异常");
 
