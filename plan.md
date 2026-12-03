@@ -1,7 +1,7 @@
 # NotifyHub 开发与面试通关计划
 
-> **项目定位**：企业级统一消息触达与推送中台（聚焦高/低优物理隔离、Redis+Lua 原子幂等与多维频控、夜间静默错峰、弱依赖熔断切流、异步攒批与单向状态机防乱序）。  
-> **目标节点**：约 3 周（21 天）完成 `NotifyHub` 编码、故障演练、JMeter 压测对比与文档沉淀，同步补齐简历量化亮点并可串联 `AegisOps` 作为被监控排查目标服务。  
+> **项目定位**：企业级统一消息触达与推送中台（聚焦责任链/策略解耦、RocketMQ 高低优物理隔离、大流量人群包流式分片与秒级撤回、DFA 敏感词与计费护栏、Resilience4j 熔断切流、Caffeine+Redis 广播热更新、MQ 攒批与单向状态机防乱序）。  
+> **目标节点**：约 3 周（21 天）完成 `NotifyHub` 编码、故障演练、JMeter 压测对比与文档沉淀，同步补齐简历 7 条量化亮点并可串联 `AegisOps` 作为被监控排查目标服务。  
 > **原则**：**先同步后异步、先压垮再治理、每阶段留存真实压测数据与 Git 提交**，保证每个技术选型都有可运行源码、对照组数据和工程权衡支撑。
 
 ---
@@ -32,8 +32,8 @@
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Day 1（0.5 天） | Git 建仓、SQL 入库、双服务空工程与统一异常打底 | 干净仓库 + 双模块可启动 + 全局异常/统一响应 `Result<T>` |
 | **Phase 1** | 第 1～3 天 | V1 极简同步闭环 + **JMeter 复现线程耗尽与重放冲突** | 8 个核心接口跑通闭环 + V1 基线压测数据 |
-| **Phase 2** | 第 4～8 天 | V2 责任链/策略模式重构 + RocketMQ 高低优隔离 + 夜间静默打散 | 5 万积压下高优百毫秒送达 + 静默定时 Jitter 分布验证 |
-| **Phase 3** | 第 9～13 天 | V3 Redis 黑名单 + Lua 原子防重频控 + Caffeine 多级缓存广播刷新 | 并发零重复零击穿 + 双实例缓存毫秒级同步刷新 |
+| **Phase 2** | 第 4～8 天 | V2 责任链/策略模式重构 + RocketMQ 高低优隔离 + DFA 敏感词与计费护栏 | 5 万积压下高优百毫秒送达 + DFA 敏感词/占位符/超长计费拦截 |
+| **Phase 3** | 第 9～13 天 | V3 人群包流式分片防 OOM 与秒级撤回 + Redis 黑名单 + Caffeine 多级缓存热更新 | 限堆 `-Xmx128m` 十万人群包零 OOM + 秒级撤回止损 + 双实例缓存毫秒级刷新 |
 | **Phase 4** | 第 14～17 天 | V4 `httpclient5` 独立连接池 + Resilience4j 主备熔断自动切流 | 主通道故障秒级熔断切流、整体成功率 99%+、冷却半开自愈 |
 | **Phase 5** | 第 18～21 天 | V5 MQ 日志总线 + JDBC 攒批落库 + 单向状态机防乱序与全链路回归 | 乱序/5 次重放零覆盖 + 5 万流水落库提速对比 + `README.md` |
 
@@ -96,66 +96,73 @@
 
 ---
 
-### Phase 2：V2 架构重构、分级隔离与夜间静默（第 4～8 天）
+### Phase 2：V2 架构重构、高低优物理隔离与内容风控（第 4～8 天）
 
-> **核心策略**：引入 RocketMQ，将同步发送解耦为“校验入队 + 隔离异步投递”；用责任链模式和策略模式理清代码扩展边界；利用延迟消息 + 随机抖动实现夜间静默错峰。
+> **核心策略**：引入 RocketMQ，将同步发送解耦为“前置责任链校验入队 + 隔离异步投递”；用责任链与策略模式解耦横切风控和渠道协议；落地 **DFA 敏感词拦截 + 模板占位符强校验 + 短信拆分计费条数预估**，在消息出队前彻底拦截故障文案与预算资损。
 
 #### 2.1 本阶段接口变化与作用
-- **本阶段不新增外部接口**，仅对已有 **`POST /api/v1/messages/send`** 进行异步架构重构：
-  - **改造后接口作用**：从“同步阻塞等待第三方 HTTP 返回”转变为“极速前置校验 + 写入初始记录 + 按优先级/静默策略投递 RocketMQ 后立刻返回 `messageId`”，使上游响应脱离外部通道耗时影响，同时支持 `SMS` 和 `EMAIL`（日志模拟）双渠道扩展。
+- **本阶段不新增外部接口**，仅对已有 **`POST /api/v1/messages/send`** 进行异步架构与风控重构：
+  - **改造后接口作用**：从“同步阻塞等待第三方 HTTP 返回”转变为“责任链前置校验（含敏感词、占位符与计费条数拦截）+ 写入初始记录 + 按优先级投递 RocketMQ 后立刻返回 `messageId`”，使上游响应脱离外部通道耗时影响，同时支持 `SMS` 和 `EMAIL`（日志模拟）双渠道扩展。
 
 #### 2.2 核心重构与中间件落地
 - [ ] 在 `notify-core/pom.xml` 引入 `org.apache.rocketmq:rocketmq-spring-boot-starter:2.3.1`，并在 `application.yml` 配置 NameServer（本地可用 `podman` 或二进制包启动 RocketMQ 单机版）。
-- [ ] **责任链模式重构发送链路**（`chain/` 包，按序执行 6 个节点）：
+- [ ] 在 `ErrorCode` 补充 `SENSITIVE_WORD_INTERCEPTED`、`SMS_BILLING_LIMIT_EXCEEDED`（并清理不再使用的 `FREQ_LIMIT_EXCEEDED` 枚举）。
+- [ ] **责任链模式重构发送链路**（`chain/` 包，按序执行 5 个节点）：
   1. `ParamCheckHandler`：基础非空与接收人格式校验。
-  2. `TemplateRenderHandler`：校验模板存在与启用状态，替换 `${key}` 占位符并检查变量完整性。
-  3. `BlacklistHandler`：V2 先留空壳直接放行（V3 接入 Redis）。
-  4. `IdempotentFreqHandler`：V2 先留空壳直接放行（V3 接入 Redis + Lua）。
-  5. `QuietHoursHandler`：读取 `application.yml` 可配置静默时段（如默认 `22:00 ~ 08:00`），若为低优营销消息且命中静默时段，计算距离开闸时间的延迟毫秒数并叠加 `0～30` 分钟随机抖动（Jitter）写入上下文；高优验证码直接跳过静默。
-  6. `MqDispatchHandler`：写入 `msg_record`（`status = 10`），按优先级与是否延迟投递到 RocketMQ，随后立刻向上游返回。
-- [ ] **RocketMQ 双维度物理隔离与自定义线程池**：
+  2. `TemplateRenderHandler`：校验模板存在与启用状态，复用/强化 `TemplateRenderer`（占位符参数强校验 + 渲染后二次检查不允许残留未替换 `${...}`）。
+  3. `SensitiveWordAndBillingHandler`（**DFA 敏感词 + 计费预估护栏**）：
+     - **DFA 敏感词过滤**：启动时加载敏感词库构建前缀树（Trie），对渲染正文做 $O(N)$ 扫描，命中敏感词则直接拦截（记录 `status = 40`，`fail_reason = "触发敏感词拦截: xxx"`）。
+     - **短信拆分计费预估**：按运营商标准计算预计计费条数（单条长度 `<= 70` 字符计 1 条，长短信按 `67` 字符/条向上取整；纯 ASCII 可按 `140`/`134` 或统一保守按 `70`/`67` 口径），超过配置上限（如 `maxSmsSegments = 3`）即触发资损拦截。
+  4. `BlacklistHandler`：V2 先留空壳直接放行（V3 接入 Redis Set）。
+  5. `MqDispatchHandler`：写入 `msg_record`（`status = 10`），按优先级路由投递到 RocketMQ，随后立刻向上游返回。
+- [ ] **策略模式 + RocketMQ 双维度物理隔离与自定义线程池**：
   - 拆分 `MSG_SMS_HIGH_TOPIC`（高优实时短信）、`MSG_SMS_LOW_TOPIC`（低优营销短信）、`MSG_EMAIL_TOPIC`（邮件）。
   - 在 `ThreadPoolConfig` 为高优与低优消费者组分别创建独立的 `ThreadPoolExecutor`（明确核心线程数、最大线程数、有界队列容量、拒绝策略）。
-  - 编写 `HighPrioritySmsConsumer`、`LowPrioritySmsConsumer`、`EmailConsumer`，消费后通过策略路由器 `ChannelRouter` 找到对应策略（`SmsChannelSender` 调 `VENDOR_A`，`EmailChannelSender` 先打日志模拟）完成发送并更新 `msg_record`（`status = 20` 或 `40`）。
+  - 编写 `HighPrioritySmsConsumer`、`LowPrioritySmsConsumer`、`EmailConsumer`，消费后通过策略路由器 `ChannelRouter` 找到对应策略实现（`SmsChannelSender` 调 `VENDOR_A`，`EmailChannelSender` 先打日志模拟）完成发送并更新 `msg_record`（`status = 20` 或 `40`），新增渠道无需改动主链路代码。
 
 #### 2.3 验收与 JMeter 隔离压测（必做）
 - [ ] **同步响应对比压测**：保持 `VENDOR_A` 延迟为 `500ms`，使用同一份 `200` 并发压测脚本打向 `/api/v1/messages/send`，对比 V1 记录 QPS 提升倍数与 P99 耗时（预期平均耗时从 `500ms+` 降至 `10ms` 以内）。
 - [ ] **物理隔离抗积压测试**：通过 JMeter 先往低优模板连续发送 `5 万` 条消息制造 `MSG_SMS_LOW_TOPIC` 严重积压；在低优线程池全力消费积压期间，持续发送 `100` 条高优验证码请求，通过日志记录端到端耗时（预期高优验证码仍在百毫秒级送达，零队头阻塞）。
-- [ ] **夜间静默错峰测试**：在测试配置中将静默时段临时覆盖当前时间，批量发送 `200` 条低优营销消息与 `10` 条高优验证码；验证高优实时发送，低优消息均转为延迟投递且预计触发时间戳均匀打散在目标时间窗内，无同秒尖峰。
+- [ ] **DFA 敏感词与计费护栏测试**：分别构造命中敏感词的文本、包含未替换占位符的模板、以及渲染后超过 `210` 字（拆分成 4 条短信）的超长参数请求，验证入队前均被精准拦截且落库 `status = 40` 和明确 `fail_reason`，记录单条 DFA 校验平均耗时（微秒级）。
 
 ---
 
-### Phase 3：V3 防骚扰频控与模板多级缓存（第 9～13 天）
+### Phase 3：V3 人群包流式分片撤回、黑名单与模板多级缓存（第 9～13 天）
 
-> **核心策略**：接入 Redis + Lua 脚本把重复请求和超频轰炸挡在内存层，避免无效流量打穿 MySQL；接入 Caffeine 本地缓存 + RocketMQ 广播实现模板高频零穿透读取与多节点热更新一致性。
+> **核心策略**：接入 Redis 与 Caffeine，落地**大流量人群包 `BufferedReader` 流式读取 + 分批投递防 OOM + 消费前二次校验秒级撤回**；补全黑名单过滤与请求幂等防重（使用基础 `SETNX` 拦截并发重放，无需 Lua）；搭建 `Caffeine + Redis` 多级缓存并经 RocketMQ 广播实现多实例毫秒级热更新。
 
 #### 3.1 本阶段接口清单与作用
+- [ ] **`POST /api/v1/tasks/batch-send`**（新增 — 大流量人群包流式分片群发接口）
+  - **接口作用**：接收运营上传的人群包文件（CSV/TXT，包含十万至百万级接收人及变量），以极低内存占用流式分批投递低优群发任务，防止大文件一次性读入内存引发 OOM。
+  - **核心逻辑**：接收 `MultipartFile`、`templateCode`，生成唯一 `taskId` 并在 Redis 初始化任务状态（`RUNNING`）后立即返回 `taskId`；后台线程通过 `BufferedReader` 逐行流式读取，过滤黑名单及基础非法行后，每攒满 `500` 条封装为一个批消息（携带 `taskId` 与本批明细）投递至 `MSG_SMS_LOW_TOPIC`；读取循环内同步检查撤回标记，若任务已取消则立即中止读取并停止后续分片入队。
+- [ ] **`POST /api/v1/tasks/{taskId}/cancel`**（新增 — 群发任务秒级撤回接口）
+  - **接口作用**：发现群发文案、价格或人群圈选出错时，一键叫停队列中尚未消费外发的批次，实现秒级止损。
+  - **核心逻辑**：在 Redis 写入撤回标志（`SET notify:task:cancel:{taskId} 1 EX 86400`），并向 `MSG_TASK_CANCEL_TOPIC` 发送 `BROADCASTING` 广播使各节点本地 Caffeine 撤回集合同步刷新；`LowPrioritySmsConsumer` 在拆分批次并每次真正调用外部供应商前**二次校验任务状态**，命中取消标记则立即中断该批次、记录取消拦截流水（`status = 40`）并直接 ACK 丢弃。
 - [ ] **`POST /api/v1/blacklist`**（新增 — 拉黑接收人）
   - **接口作用**：将投诉/退订的手机号或邮箱加入 Redis Set 黑名单（按渠道区分，如 `notify:blacklist:SMS`），阻断后续低优营销触达。
   - **核心逻辑**：入参 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SADD`。
 - [ ] **`DELETE /api/v1/blacklist`**（新增 — 解封接收人）
   - **接口作用**：客服处理用户误退订，将指定手机号或邮箱从黑名单中移除，恢复其正常接收权限。
   - **核心逻辑**：Query 参数 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SREM`。
-- [ ] **改造 `POST /api/v1/messages/send`**（补全责任链黑名单、Lua 原子频控与多级缓存读模板）
-  - **改造后新增作用**：在入 MQ 前完成三道拦截与缓存提速——黑名单过滤（高优验证码按配置放行）、`bizId` 原子防重、单用户多维度滑动窗口频控；同时模板读取从查 DB 转为走 JVM 本地内存。
-- [ ] **改造 `PUT /api/v1/templates/{templateCode}`**（增加缓存同步与集群广播失效）
-  - **改造后新增作用**：模板修改或启停后，同步更新/删除 Redis 缓存并广播通知所有 `notify-core` 节点失效本地 Caffeine 旧模板，消除集群脏读。
+- [ ] **改造 `PUT /api/v1/templates/{templateCode}`**（多级缓存同步与广播热更新）
+  - **改造后新增作用**：后台修改或启停模板更新 DB 与 Redis 后，发送 `MSG_TEMPLATE_REFRESH_TOPIC` 广播消息通知所有 `notify-core` 节点秒级失效本地 Caffeine 旧模板，确保集群配置热更新一致性。
 
 #### 3.2 核心实现细节
 - [ ] 引入 `spring-boot-starter-data-redis` 与 `com.github.ben-manes.caffeine:caffeine`。
-- [ ] **补全责任链 `BlacklistHandler`**：查询 `SISMEMBER notify:blacklist:{channelType} {receiver}`；若为低优消息且命中黑名单，记录一条拦截流水（`status = 40`，`fail_reason = "命中黑名单"`）并拦截返回；高优验证码配置允许跳过。
-- [ ] **编写并集成 Lua 原子脚本**（`src/main/resources/lua/idempotent_freq_check.lua`，补全 `IdempotentFreqHandler`）：
-  - 单次原子执行：① 检查 `EXISTS notify:idem:{bizId}` 防重（重复直接返回拒绝码，不写重复流水）；② 对 `notify:freq:tpl:{templateCode}:{receiver}`（如 1 分钟最多 1 条）和 `notify:freq:day:{channelType}:{receiver}`（如单日营销最多 3 条）两个 ZSet 执行 `ZREMRANGEBYSCORE` 清理过期窗口并 `ZCARD` 判断次数；③ 全部校验通过才同时写入 `SETEX notify:idem:{bizId}` 与两个 ZSet 节点（`ZADD` + `EXPIRE`）。频控拦截时（新 `bizId`）写入 `status = 40` 记录原因，便于客服查单。
+- [ ] **补全责任链 `BlacklistHandler` 与轻量 `SETNX` 防重**：
+  - 查询 `SISMEMBER notify:blacklist:{channelType} {receiver}`；低优消息命中直接拦截并记录 `status = 40`，高优验证码配置允许跳过。
+  - 对单条发送请求通过 Redis 基础 `setIfAbsent("notify:idem:" + bizId, "1", Duration.ofHours(24))` 在入队前挡住并发重复 `bizId`（避免打穿 MySQL 触发 `DuplicateKeyException`）。
+- [ ] **大流量人群包流式分片与撤回状态校验**：
+  - 实现 `BatchTaskService`：严格使用 `BufferedReader` 逐行流式解析（严禁 `Files.readAllLines` 或全量加载列表），按 `500` 条/批构建 `BatchDispatchMessage` 投递 MQ，保证堆内存占用恒定在几 MB 内。
+  - 消费者侧在调用 `ChannelRouter` 发送前二次校验 `taskId` 取消状态（本地 Caffeine 取消缓存 + Redis `EXISTS notify:task:cancel:{taskId}`），确保队列积压分片秒级停发。
 - [ ] **模板多级缓存与广播热更新**：
-  - 搭建 `TemplateCacheService`：`Caffeine (L1, maximumSize + expireAfterWrite) -> Redis (L2, 空值防穿透 + 随机 TTL) -> MySQL (L3)`。
-  - 定义广播 Topic `MSG_TEMPLATE_REFRESH_TOPIC`，`TemplateRefreshConsumer` 设置 `messageModel = MessageModel.BROADCASTING`，收到更新事件后精准 `invalidate(templateCode)`。
+  - 搭建 `TemplateCacheService`：`Caffeine (L1, maximumSize + expireAfterWrite) -> Redis (L2, 空值防穿透 + 随机 TTL) -> MySQL (L3)`，替换 `TemplateRenderHandler` 的模板读取方式。
+  - 定义广播 Topic `MSG_TEMPLATE_REFRESH_TOPIC`，`TemplateRefreshConsumer` 设置 `messageModel = MessageModel.BROADCASTING`，收到更新事件后精准 `invalidate(templateCode)`，实现多实例毫秒级热更新。
 
 #### 3.3 验收与并发压测（必做）
-- [ ] **并发幂等与频控防击穿测试**：
-  1. JMeter 携带相同 `bizId` 发起 `100` 并发请求 → 验证仅 `1` 条入队，其余 `99` 条在 Lua 层被拦截，MySQL 零唯一索引异常。
-  2. 不同 `bizId`、同一手机号 `1` 秒内并发发起 `50` 次请求 → 核对实际入队条数严格等于频控阈值，零超发漏拦。
-- [ ] **双实例缓存一致性测试**：本地同时启动两个 `notify-core` 实例（`8080` 与 `8082` 端口），分别发送请求预热双方 Caffeine 缓存；调 `8080` 的 `PUT /api/v1/templates/SMS_LOGIN_OTP` 修改文案后，立刻调 `8082` 发送消息，查单确认渲染内容已秒级切换为新版。
-- [ ] **模板表零穿透验证**：高频压测期间观察 MySQL 查询计数（`SHOW GLOBAL STATUS LIKE 'Com_select'`），确认 `msg_template` 读流量几乎全部被本地缓存吸收。
+- [ ] **流式分片防 OOM 测试**：以 `-Xmx128m` 启动 `notify-core`，生成一份 `20 万` 行的人群包 CSV 文件调用 `POST /api/v1/tasks/batch-send`，观察控制台 GC 日志/JConsole 堆内存曲线及 MQ 投递消息数（预期全程无 `OutOfMemoryError`，堆内存保持平稳，MQ 共生成 `400` 条批消息）。
+- [ ] **群发任务秒级撤回测试**：发起 `10 万` 人群包群发任务，在消费到约 `30%` 时调用 `POST /api/v1/tasks/{taskId}/cancel`，统计从调用撤回接口到 `mock-vendor` 完全不再收到该任务新请求的耗时（预期在 `1` 秒内彻底停发，剩余分片直接 ACK 拦截）。
+- [ ] **双实例模板多级缓存热更新测试**：本地同时启动两个 `notify-core` 实例（`8080` 与 `8082` 端口），分别请求预热双方 Caffeine 缓存；调 `8080` 的 `PUT /api/v1/templates/SMS_LOGIN_OTP` 修改文案后，立刻调 `8082` 发送消息，查单确认渲染内容已毫秒级切换为新版；高频压测期间观察 MySQL `Com_select`，确认 `msg_template` 读穿透接近于零。
 
 ---
 
@@ -206,7 +213,7 @@
   1. 通过 `/mock/config` 将 `callbackDelayMs` 设为 `0ms`，同时在 `SmsChannelSender` 投递 `20 通道已受理` 事件前临时加 `500ms` 延迟，故意制造“`30 已送达` 先于 `20 通道已受理` 到达数据库”的乱序场景。
   2. 调用 `POST /mock/callback/replay` 对同一条已送达消息连续重放 `5` 次回调（夹杂状态 `40` 或 `20` 干扰），查库确认状态稳稳停留在 `30 已送达`，零状态回退与脏写。
 - [ ] **写库吞吐对比测试**：对比 V4 同步直写 MySQL 与 V5 MQ 攒批落库连续写入 `5 万` 条流水的落库总耗时、HikariCP 活跃连接占用及发送端吞吐量。
-- [ ] **全链路综合回归与成果沉淀**：混合高低优流量、中途注入 `VENDOR_A` 故障、并发触发幂等频控与修改模板，跑完一轮 `5` 分钟综合压测；将全部对比数据填入第四节表格并整理写入项目 `README.md`。
+- [ ] **全链路综合回归与成果沉淀**：混合高低优流量、中途注入 `VENDOR_A` 故障、触发群发任务撤回、敏感词拦截与修改模板热更新，跑完一轮 `5` 分钟综合压测；将全部对比数据填入第四节表格并整理写入项目 `README.md`。
 
 ---
 
@@ -219,9 +226,9 @@
 | **V1 基线版（慢通道）** | 同步直连 `VENDOR_A`（延迟 `500ms`）+ 直写 DB | `/send` 200 并发 | | | | | 记录线程阻塞与 P99 恶化基线 |
 | **V1 基线版（外部故障）** | 同步直连 `VENDOR_A`（80% 报错 / `3000ms`） | `/send` 200 并发 | | | | | 记录级联失败报错率 |
 | **V1 基线版（并发重放）** | 无缓存防重，直接写 MySQL 唯一索引 | 同 `bizId` 50 并发 | | — | | | 记录唯一索引冲突异常数 |
-| **V2 隔离版（异步削峰）** | 责任链 + RocketMQ 分级入队（`VENDOR_A` 仍 `500ms`） | `/send` 200 并发 | | | | | 验证同步入口耗时降至 `10ms` 内 |
+| **V2 隔离版（异步削峰）** | 责任链 + DFA 校验 + RocketMQ 分级入队（`VENDOR_A` 仍 `500ms`） | `/send` 200 并发 | | | | | 验证同步入口耗时降至 `10ms` 内 |
 | **V2 隔离版（抗积压）** | 高/低优 Topic + 独立 `ThreadPoolExecutor` | 低优 5 万积压 + 高优 100 条 | | — | | | 验证高优验证码端到端耗时 |
-| **V3 防重与频控版** | Redis + Lua 原子校验 + Caffeine 广播缓存 | 同 `bizId` 100 并发 / 同号 50 并发 | | | | | 零 DB 冲突、零超发、模板读穿透 ≈ 0 |
+| **V3 流式与缓存版** | `BufferedReader` 分片投递 + 秒级撤回 + Caffeine 广播热更新 | `-Xmx128m` 20 万人群包 / 双实例热更新 | | — | | | 零 OOM、撤回停发耗时、读穿透 ≈ 0 |
 | **V4 容灾切流版** | `httpclient5` 独立连接池 + Resilience4j 主备切流 | 20 QPS 下注入 `VENDOR_A` 80% 报错 | | — | | | 故障窗口总体发送成功率 ≥ 99% |
 | **V5 攒批落库版** | `MSG_LOG_TOPIC` 攒批 + `rewriteBatchedStatements=true` | 连续写入 5 万条流水（对比直写） | 50000 | | | | 落库总耗时对比 & 乱序/5次重放零回退 |
 
@@ -233,29 +240,29 @@
 
 1. **为什么按“渠道 + 优先级”拆 RocketMQ Topic 和独立线程池，而不是共用一个队列或仅靠线程优先级？**
    - 讲清队头阻塞原理：低优群发任务（如 5 万条营销短信）会把共享队列和线程池全部塞满，触发拒绝或长期排队，导致登录验证码迟迟不被消费；物理双隔离（独立 Topic + 独立 ConsumerGroup + 独立 `ThreadPoolExecutor`）才能保证高优链路毫秒级调度。
-2. **用 Redis + Lua 做幂等和滑动窗口频控，比 MySQL 唯一索引 + 定时统计优势在哪？Lua 原子性要注意什么？**
-   - 对比高并发重放直接打穿到 MySQL 触发死锁/唯一索引异常对连接池的损耗；讲清 Lua 将 `bizId` 检查、ZSet `ZREMRANGEBYSCORE` 清理、`ZCARD` 判断、`ZADD` 写入合为一次原子执行防止并发击穿阈值，以及 ZSet 过期清理防内存泄漏。
-3. **夜间静默延迟投递，如果直接把半夜积压的消息全部定时在早上 `08:00:00` 发出会有什么问题？怎么解决？**
-   - 解释“开闸惊群/流量尖峰”打垮下游渠道和自身消费者的问题；讲清叠加随机 Jitter（如 `0～30` 分钟）把流量平滑打散的工程手段。
-4. **模板既然已经放进 Redis 了，为什么还要多加一层 Caffeine 本地缓存？多节点部署修改模板怎么保证一致性？**
-   - 对比纳秒级 JVM 内存访问与 Redis 网络 RTT；解释“先改 MySQL 再更新 Redis + RocketMQ `BROADCASTING` 广播模式逐节点清理 Caffeine”，以及结合随机 TTL 的最终一致性兜底。
-5. **外部渠道调用为什么要给不同供应商配独立的 `httpclient5` 连接池？Resilience4j 的三种状态是怎么流转的？**
+2. **大流量人群包如果直接读进 `List` 再逐条发 MQ 会有什么问题？你们的流式分片方案怎么做到防 OOM 且不压垮 Broker？**
+   - 对比 `Files.readAllLines` 一次性加载百万行导致 JVM Heap OOM，以及发 100 万条碎消息压垮 RocketMQ Broker 与磁盘刷盘的问题；讲清 `BufferedReader` 流式读取 + 每 `500` 条封装为一个批消息投递的内存常数级控制与吞吐平衡。
+3. **消息已经发进 RocketMQ 队列后无法精准从 Broker 删除，怎么做到群发任务“秒级撤回”？**
+   - 讲清“生产端终止读取 + Redis 任务撤回标志 + `BROADCASTING` 广播刷新本地缓存 + 消费端发送前二次校验”的止损闭环，同时解释撤回前已经发出的在途消息和队列中尚未消费分片的最终状态处理。
+4. **敏感词过滤为什么用 DFA（确定有限状态自动机 / 前缀树）而不用正则循环或数据库 `LIKE`？短信拆分计费条数是怎么预估的？**
+   - 对比 `K` 个敏感词下正则/字符串 `contains` 的 $O(K \times N)$ 复杂度与 DFA 前缀树单次扫描 $O(N)$ 的性能差异（不受词库规模线性膨胀影响）；说明占位符未替换拦截与 `<=70` 字 / 超 70 字按 `67` 字拆分预估对防止故障文案和短信资损的作用。
+5. **模板既然已经放进 Redis 了，为什么还要多加一层 Caffeine 本地缓存？多节点部署修改模板怎么保证一致性？**
+   - 对比纳秒级 JVM 内存访问与 Redis 网络 RTT；解释“后台修改更新 DB 与 Redis 后，通过 RocketMQ `BROADCASTING` 广播模式通知所有节点刷新本地 Caffeine 缓存”，结合 TTL 兜底实现多实例毫秒级热更新与最终一致性。
+6. **外部渠道调用为什么要给不同供应商配独立的 `httpclient5` 连接池？Resilience4j 的三种状态是怎么流转的？**
    - 如果共用一个连接池，单家慢供应商（如 3 秒才超时）会占满全部连接导致健康备通道也发不出去；完整讲清 `CLOSED → OPEN → HALF_OPEN → CLOSED` 的触发阈值、快速失败降级切流及半开探测自愈过程。
-6. **RocketMQ 异步发消息或回调乱序时，如果“30 已送达”比“20 通道已受理”更早到达数据库怎么处理？**
+7. **RocketMQ 异步发消息或回调乱序时，如果“30 已送达”比“20 通道已受理”更早到达数据库怎么处理？**
    - 讲清严格递增的单向状态机（`10 < 20 < 30/40`）、批内内存合并、条件 SQL `WHERE status NOT IN (30, 40) AND status < #{newStatus}` 防回退，以及两终态（`30` 与 `40`）互不覆盖和 `30` 早于 `10` 跨批到达时的重投兜底。
-7. **V5 为什么开启 `rewriteBatchedStatements=true`？攒批消费如果消费者宕机了消息会丢吗？**
+8. **V5 为什么开启 `rewriteBatchedStatements=true`？攒批消费如果消费者宕机了消息会丢吗？**
    - 说明 MySQL JDBC 默认批处理仍是一条条发网络包，开启后才会合并为多值批量 SQL（大幅降低 RTT）；说明只有批次成功落盘事务提交后才向 RocketMQ 返回 ACK，宕机未 ACK 的批次会被重新拉取，配合幂等/单向状态机实现不丢不乱。
-8. **你们的责任链模式和策略模式分别解耦了什么变化点？如果明天新增一个企微 Webhook 渠道要改哪些代码？**
-   - 责任链解耦“发送前横切风控规则”（参数、模板、黑名单、幂等频控、静默、入队，可独立插拔调整顺序）；策略模式解耦“具体渠道发送协议”，新增渠道只需新增一个 `ChannelSender` 实现类与对应 Topic/Consumer，主流程与现有短信逻辑零改动。
-9. **本地写一个 `mock-vendor` 来演练有什么好处？你怎么通过它制造出真实生产故障的？**
-   - 低成本零付费就能稳定复现慢响应、高报错率、极速回调乱序、重复回调 5 次等极端场景，并且能与 JMeter 结合打出可量化的优化前/后对照组数据。
+9. **你们的责任链模式和策略模式分别解耦了什么变化点？如果明天新增一个企微 Webhook 渠道要改哪些代码？**
+   - 责任链解耦“发送前横切风控规则”（参数、模板、DFA 敏感词与计费、黑名单、入队，可独立插拔调整顺序）；策略模式解耦“具体渠道发送协议”，新增渠道只需新增一个 `ChannelSender` 实现类与对应 Topic/Consumer，主流程与现有短信逻辑零改动。
 10. **压测过程中遇到了什么实际性能瓶颈或 Bug？你是怎么定位并解决的？**
-    - 提前留存 1～2 个真实排障记录（例如：V1 线程池打满超时、JDBC 未加 `rewriteBatchedStatements` 导致批处理提速不明显、ZSet 滑动窗口未设过期导致内存增长等）。
+    - 提前留存 1～2 个真实排障记录（例如：V1 线程池打满超时、JDBC 未加 `rewriteBatchedStatements` 导致批处理提速不明显、大文件解析内存波动优化等）。
 
 ---
 
 ## 六、日常开发防踩坑与 Git 纪律
 
-1. **小步提交，禁止攒大补丁**：每完成一个阶段内的独立能力（如 V1 同步链路、V2 责任链与隔离、V3 Lua 频控脚本、V4 熔断切流、V5 攒批落库），本地验证通过后立刻 `git commit`（格式：`feat:` / `fix:` / `test:` / `docs:`）。
+1. **小步提交，禁止攒大补丁**：每完成一个阶段内的独立能力（如 V1 同步链路、V2 责任链/隔离/DFA、V3 流式分片撤回/多级缓存、V4 熔断切流、V5 攒批落库），本地验证通过后立刻 `git commit`（格式：`feat:` / `fix:` / `test:` / `docs:`）。
 2. **先 Postman/单测通链路，再开 JMeter**：功能逻辑和控制台 SQL 未核对正确前不要盲目并发压测；每次改动养成盯控制台日志与 `msg_record` 表状态变化的习惯。
 3. **留存每阶段压测证据**：每跑完一个阶段就将真实数据填入第四节表格并保留 JMeter 结果截图，避免最后做完 V5 却丢失 V1 崩溃对照组数据。
