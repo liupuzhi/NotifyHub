@@ -210,10 +210,59 @@
   | 手机号 `12345` | `code=4001`，`手机号格式不正确: 12345` |
 
   `mqadmin topicStatus` 确认三个 Topic 的队列 offset 均已推进；`msg_record` 落库行 `status=10` 且 `vendor_code` 为空，证明发送入口已完全脱离同步供应商调用。全量测试 50 个通过（新增 DFA 6 个、计费 4 个、责任链拦截 4 个用例）。
-- [ ] **策略模式 + RocketMQ 双维度物理隔离与自定义线程池**：
+- [x] **策略模式 + RocketMQ 双维度物理隔离与自定义线程池**：
   - 拆分 `MSG_SMS_HIGH_TOPIC`（高优实时短信）、`MSG_SMS_LOW_TOPIC`（低优营销短信）、`MSG_EMAIL_TOPIC`（邮件）。
-  - 在 `ThreadPoolConfig` 为高优与低优消费者组分别创建独立的 `ThreadPoolExecutor`（明确核心线程数、最大线程数、有界队列容量、拒绝策略）。
+  - ~~在 `ThreadPoolConfig` 为高优与低优消费者组分别创建独立的 `ThreadPoolExecutor`~~ **（已废弃，见下方「设计修正」）**
   - 编写 `HighPrioritySmsConsumer`、`LowPrioritySmsConsumer`、`EmailConsumer`，消费后通过策略路由器 `ChannelRouter` 找到对应策略实现（`SmsChannelSender` 调 `VENDOR_A`，`EmailChannelSender` 先打日志模拟）完成发送并更新 `msg_record`（`status = 20` 或 `40`），新增渠道无需改动主链路代码。
+
+  **实现结构**
+
+  | 类 | 职责 |
+  | :--- | :--- |
+  | `channel/ChannelSender` | 渠道策略接口：`channelType()` + `send()` 返回 `ChannelSendResult` |
+  | `channel/SmsChannelSender` | 调 `VENDOR_A`，返回 `VENDOR_A` + 外部流水号 |
+  | `channel/EmailChannelSender` | 日志模拟外发，返回 `EMAIL_MOCK` + 生成流水号 |
+  | `channel/ChannelRouter` | 启动时收齐所有策略进 Map，按 `channelType` 路由；重复注册启动即失败 |
+  | `mq/MessageDispatchExecutor` | 同步外发成功后回写 `20`；失败则抛异常交由 MQ 重投 |
+  | `mq/consumer/*Consumer` | 三个 `@RocketMQMessageListener`，同步执行外发，重投耗尽落库 `40` |
+
+  **消费端隔离参数（替代原计划的自定义线程池）**
+
+  | 消费者 | Topic | `consumeThreadNumber` / `Max` | `maxReconsumeTimes` |
+  | :--- | :--- | :---: | :---: |
+  | `HighPrioritySmsConsumer` | `MSG_SMS_HIGH_TOPIC` | 8 / 32 | 3 |
+  | `LowPrioritySmsConsumer` | `MSG_SMS_LOW_TOPIC` | 4 / 16 | 3 |
+  | `EmailConsumer` | `MSG_EMAIL_TOPIC` | 2 / 8 | 3 |
+
+  ##### 设计修正：异步线程池 → 同步消费（2026-12-05）
+
+  **第一版实现（已废弃）**：`onMessage()` 里 `executor.execute(() -> sendAndUpdate(task))` 后立即返回，由 `ThreadPoolConfig` 的三个 `ThreadPoolExecutor` 承载真实外发。
+
+  **暴露的缺陷**：`onMessage()` 返回时 RocketMQ 即认为消费成功并 ACK，但供应商 HTTP 调用尚未完成。服务在「已 ACK」与「已回写」之间崩溃时，消息不会重投，`msg_record` 永久停在 `status=10`，用户收不到短信也无任何补偿 —— 「至少一次」语义退化为「最多一次」。
+
+  另外该线程池**并未提升吞吐**：8 个消费线程 × 500ms 延迟 ≈ 16 QPS，加池前后完全一致，它只是把积压位置从 broker 挪到了 JVM 队列。
+
+  **修正方案**：删除 `ThreadPoolConfig`，`onMessage()` 同步执行 `sendAndUpdate()`：
+  - 成功 → 回写 `20` → 方法正常返回 → ACK；
+  - 失败 → 抛异常 → RocketMQ 重投（`maxReconsumeTimes=3`，即 `reconsumeTimes` 取 `0/1/2`）；
+  - `reconsumeTimes >= 2` 即最后一次投递，落库 `40` 并正常返回以 ACK 终止重投（否则重试耗尽后仍抛异常，状态会卡在 `10`）。
+  - 隔离改由 `consumeThreadNumber` / `consumeThreadMax` 承担：三个消费组各自独立线程池，低优积压仍无法挤占高优。
+
+  **代价**：消费线程被外部 HTTP 阻塞，吞吐上限由「消费线程数 ÷ 供应商延迟」决定（当前 8 / 0.5s ≈ 16 QPS）。这是可接受的取舍 —— 正确性优先于吞吐，且吞吐与第一版持平。
+
+  **验证结果（2026-12-05，真实 RocketMQ + MySQL + mock-vendor）**
+
+  | 场景 | 结果 |
+  | :--- | :--- |
+  | 正常发送高优短信 | `10` → `20`（`vendor_code=VENDOR_A`、`vendor_msg_id=VA_...`）→ 回执后 `30` |
+  | 同步执行验证 | 「消费」与「发送成功」两条日志线程名均为 `sms-high-group_N`（同一线程），证明已无中间线程池 |
+  | `VENDOR_A` 持续故障 | 重试梯度 `reconsumeTimes=0/1`（`exhausted=false`）→ `2`（`exhausted=true`）→ 落库 `40`，`fail_reason=VENDOR_A返回异常状态: 500` |
+  | 故障恢复 | `failRate=0.0` 后新消息 `10` → `20` 正常 |
+  | 邮件渠道 | `10` → `20`，`vendor_code=EMAIL_MOCK`、`vendor_msg_id=EM_...` |
+
+  全量测试 59 个通过（`ChannelRouterTest` 4 个、`MessageDispatchExecutorTest` 5 个）。
+
+  **测试环境隔离**：消费者会真实拉取 MQ 消息，因此新增 `notify.mq.consumers-enabled` 开关（默认 `true`）与 `src/test/resources/application-test.yml`（置 `false`），所有 `@SpringBootTest` 挂 `@ActiveProfiles("test")`，避免测试期间后台消费干扰断言。
 
 #### 2.3 验收与 JMeter 隔离压测（必做）
 - [ ] **同步响应对比压测**：保持 `VENDOR_A` 延迟为 `500ms`，使用同一份 `200` 并发压测脚本打向 `/api/v1/messages/send`，对比 V1 记录 QPS 提升倍数与 P99 耗时（预期平均耗时从 `500ms+` 降至 `10ms` 以内）。

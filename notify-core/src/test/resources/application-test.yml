@@ -1,0 +1,4 @@
+# 测试环境专用配置：关闭 MQ 消费者，避免测试期间后台拉取并消费真实消息
+notify:
+  mq:
+    consumers-enabled: false

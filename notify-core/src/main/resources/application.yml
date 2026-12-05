@@ -26,6 +26,8 @@ notify:
     max-segments: 3
   sensitive:
     words-location: classpath:sensitive-words.txt
+  mq:
+    consumers-enabled: true
 
 rocketmq:
   name-server: 127.0.0.1:9876

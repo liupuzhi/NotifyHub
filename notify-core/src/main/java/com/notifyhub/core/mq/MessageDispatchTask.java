@@ -1,9 +1,13 @@
 package com.notifyhub.core.mq;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.apache.rocketmq.common.message.MessageExt;
+
+import java.io.IOException;
 
 /**
  * 消息投递任务体，随 RocketMQ 消息投递给消费端完成真实外发。
@@ -34,4 +38,15 @@ public class MessageDispatchTask {
 
     /** 渲染后的最终文案 */
     private String renderedContent;
+
+    /**
+     * 从 RocketMQ 原始消息体反序列化。
+     */
+    public static MessageDispatchTask from(MessageExt message, ObjectMapper objectMapper) {
+        try {
+            return objectMapper.readValue(message.getBody(), MessageDispatchTask.class);
+        } catch (IOException ex) {
+            throw new IllegalStateException("反序列化消息体失败: msgId=" + message.getMsgId(), ex);
+        }
+    }
 }
