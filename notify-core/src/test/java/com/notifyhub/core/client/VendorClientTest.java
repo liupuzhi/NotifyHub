@@ -12,8 +12,14 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -53,40 +59,84 @@ class VendorClientTest {
     }
 
     @Test
-    void shouldThrowBizExceptionWhenVendorAReturns500() {
+    void shouldMapHttpErrorToVendorRejected() {
         mockServer.expect(requestTo(VENDOR_A_URL))
                 .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).body("mock vendor error"));
 
         BizException ex = assertThrows(BizException.class,
                 () -> vendorClient.sendViaVendorA("MSG_002", "13800138000", "验证码：123456"));
 
-        assertEquals(ErrorCode.VENDOR_CALL_FAILED.getCode(), ex.getCode());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), ex.getCode());
         mockServer.verify();
     }
 
     @Test
-    void shouldThrowBizExceptionWhenVendorMsgIdMissing() {
+    void shouldMapMissingVendorMsgIdToVendorRejected() {
         mockServer.expect(requestTo(VENDOR_A_URL))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
 
         BizException ex = assertThrows(BizException.class,
                 () -> vendorClient.sendViaVendorA("MSG_003", "13800138000", "验证码：123456"));
 
-        assertEquals(ErrorCode.VENDOR_CALL_FAILED.getCode(), ex.getCode());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), ex.getCode());
         mockServer.verify();
     }
 
     @Test
-    void shouldThrowBizExceptionOnNetworkError() {
+    void shouldMapReadTimeoutToVendorTimeout() {
         mockServer.expect(requestTo(VENDOR_A_URL))
                 .andRespond(request -> {
-                    throw new ResourceAccessException("Read timed out");
+                    throw new ResourceAccessException("Read timed out",
+                            new SocketTimeoutException("Read timed out"));
                 });
 
         BizException ex = assertThrows(BizException.class,
                 () -> vendorClient.sendViaVendorA("MSG_004", "13800138000", "验证码：123456"));
 
-        assertEquals(ErrorCode.VENDOR_CALL_FAILED.getCode(), ex.getCode());
+        assertEquals(ErrorCode.VENDOR_TIMEOUT.getCode(), ex.getCode());
         mockServer.verify();
+    }
+
+    @Test
+    void shouldMapConnectFailureToVendorUnreachable() {
+        mockServer.expect(requestTo(VENDOR_A_URL))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("Connection refused",
+                            new ConnectException("Connection refused"));
+                });
+
+        BizException ex = assertThrows(BizException.class,
+                () -> vendorClient.sendViaVendorA("MSG_005", "13800138000", "验证码：123456"));
+
+        assertEquals(ErrorCode.VENDOR_UNREACHABLE.getCode(), ex.getCode());
+        mockServer.verify();
+    }
+
+    @Test
+    void shouldTreatUnclassifiedClientErrorAsVendorTimeout() {
+        mockServer.expect(requestTo(VENDOR_A_URL))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("unknown transport failure");
+                });
+
+        BizException ex = assertThrows(BizException.class,
+                () -> vendorClient.sendViaVendorA("MSG_006", "13800138000", "验证码：123456"));
+
+        assertEquals(ErrorCode.VENDOR_TIMEOUT.getCode(), ex.getCode());
+        mockServer.verify();
+    }
+
+    @Test
+    void shouldDetectNestedCauseForDefinitelyNotSent() {
+        IOException wrapped = new IOException("outer", new SocketTimeoutException("Read timed out"));
+        ResourceAccessException timeoutEx = new ResourceAccessException("wrapper", wrapped);
+        assertFalse(vendorClient.isDefinitelyNotSent(timeoutEx), "读超时不可判定未送达");
+
+        ResourceAccessException connectEx = new ResourceAccessException("wrapper",
+                new ConnectException("Connection refused"));
+        assertTrue(vendorClient.isDefinitelyNotSent(connectEx), "连接失败可判定未送达");
+
+        ResourceAccessException unknownEx = new ResourceAccessException("unknown");
+        assertFalse(vendorClient.isDefinitelyNotSent(unknownEx), "无法识别时保守判为可能已送达");
     }
 }

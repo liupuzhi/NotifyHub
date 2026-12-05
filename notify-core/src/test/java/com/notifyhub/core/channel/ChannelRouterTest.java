@@ -64,13 +64,13 @@ class ChannelRouterTest {
 
             @Override
             public ChannelSendResult send(MessageDispatchTask task) {
-                throw new BizException(ErrorCode.VENDOR_CALL_FAILED, "VENDOR_A返回异常状态: 500");
+                throw new BizException(ErrorCode.VENDOR_REJECTED, "VENDOR_A返回异常状态: 500");
             }
         };
         ChannelRouter router = new ChannelRouter(List.of(broken));
 
         BizException ex = assertThrows(BizException.class,
                 () -> router.route("SMS").send(new MessageDispatchTask()));
-        assertEquals(ErrorCode.VENDOR_CALL_FAILED.getCode(), ex.getCode());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), ex.getCode());
     }
 }

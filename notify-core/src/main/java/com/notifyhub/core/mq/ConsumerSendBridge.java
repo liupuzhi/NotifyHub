@@ -1,0 +1,58 @@
+package com.notifyhub.core.mq;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+/**
+ * 消费侧统一的外发失败处置，供各渠道消费者复用。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class ConsumerSendBridge {
+
+    private final MessageDispatchExecutor dispatchExecutor;
+
+    /**
+     * 执行外发并处理失败：区分「确定未送达」与「结果未知」。
+     *
+     * <ul>
+     *   <li>成功：流水推进到 20，正常返回以 ACK</li>
+     *   <li>结果未知（超时）：落 {@code status=45} 并正常返回以 ACK，不再重投</li>
+     *   <li>确定未送达且未耗尽重试：抛出异常，交由 RocketMQ 重投</li>
+     *   <li>确定未送达且重试耗尽：落 {@code status=40} 并正常返回以 ACK</li>
+     * </ul>
+     *
+     * @param reconsumeTimes  当前消息已重投次数
+     * @param lastReconsumeTime 最后一次投递对应的 reconsumeTimes
+     */
+    public void dispatch(MessageDispatchTask task, int reconsumeTimes, int lastReconsumeTime, String tag) {
+        try {
+            dispatchExecutor.sendAndUpdate(task);
+        } catch (RuntimeException ex) {
+            handleFailure(task, ex, reconsumeTimes, lastReconsumeTime, tag);
+        }
+    }
+
+    private void handleFailure(MessageDispatchTask task, RuntimeException ex,
+                               int reconsumeTimes, int lastReconsumeTime, String tag) {
+        String messageId = task.getMessageId();
+
+        if (!MessageDispatchExecutor.isRetryable(ex)) {
+            log.warn("{}结果未知，不再重投，等待回执确认: messageId={}, error={}",
+                    tag, messageId, ex.getMessage());
+            dispatchExecutor.markUnknown(messageId, ex.getMessage());
+            return;
+        }
+
+        boolean exhausted = reconsumeTimes >= lastReconsumeTime;
+        log.warn("{}外发失败: messageId={}, reconsumeTimes={}, exhausted={}, error={}",
+                tag, messageId, reconsumeTimes, exhausted, ex.getMessage());
+        if (exhausted) {
+            dispatchExecutor.markFailed(messageId, ex.getMessage());
+            return;
+        }
+        throw ex;
+    }
+}

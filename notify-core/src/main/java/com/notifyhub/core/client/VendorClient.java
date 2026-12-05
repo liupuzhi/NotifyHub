@@ -10,12 +10,23 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+
 /**
  * 外部短信供应商 HTTP 客户端。
+ *
+ * <p>失败按「请求是否可能已送达」拆成三种错误码，供消费端决定是否重投：</p>
+ * <ul>
+ *   <li>{@link ErrorCode#VENDOR_REJECTED}：HTTP 4xx/5xx，供应商明确拒绝，重试安全</li>
+ *   <li>{@link ErrorCode#VENDOR_UNREACHABLE}：TCP 未建立，请求未送达，重试安全</li>
+ *   <li>{@link ErrorCode#VENDOR_TIMEOUT}：读取超时，可能已投递，不可自动重试</li>
+ * </ul>
  */
 @Slf4j
 @Component
@@ -47,18 +58,51 @@ public class VendorClient {
 
             if (resp == null || !StringUtils.hasText(resp.getVendorMsgId())) {
                 log.warn("VENDOR_A响应缺少有效vendorMsgId: messageId={}, resp={}", messageId, resp);
-                throw new BizException(ErrorCode.VENDOR_CALL_FAILED, "VENDOR_A未返回有效流水号");
+                // 供应商返回成功却无流水号，属契约异常，按明确拒绝处理
+                throw new BizException(ErrorCode.VENDOR_REJECTED, "VENDOR_A未返回有效流水号");
             }
             return resp.getVendorMsgId().trim();
         } catch (RestClientResponseException ex) {
             log.warn("调用VENDOR_A返回异常状态: messageId={}, status={}, body={}",
                     messageId, ex.getStatusCode().value(), ex.getResponseBodyAsString());
-            throw new BizException(ErrorCode.VENDOR_CALL_FAILED,
+            throw new BizException(ErrorCode.VENDOR_REJECTED,
                     "VENDOR_A返回异常状态: " + ex.getStatusCode().value());
+        } catch (ResourceAccessException ex) {
+            if (isDefinitelyNotSent(ex)) {
+                log.warn("调用VENDOR_A无法连接: messageId={}, error={}", messageId, ex.getMessage());
+                throw new BizException(ErrorCode.VENDOR_UNREACHABLE,
+                        "调用VENDOR_A失败: " + ex.getMessage());
+            }
+            // 无法确认连接是否建立，保守按「结果未知」处理，避免重复发送
+            log.warn("调用VENDOR_A失败，结果未知: messageId={}, error={}", messageId, ex.getMessage());
+            throw new BizException(ErrorCode.VENDOR_TIMEOUT,
+                    "调用VENDOR_A失败，结果未知: " + ex.getMessage());
         } catch (RestClientException ex) {
-            log.warn("调用VENDOR_A失败: messageId={}, error={}", messageId, ex.getMessage());
-            throw new BizException(ErrorCode.VENDOR_CALL_FAILED,
-                    "调用VENDOR_A失败: " + ex.getMessage());
+            // 其余客户端异常（含响应体读取期间超时）无法判定请求是否已送达，一律按结果未知处理
+            log.warn("调用VENDOR_A失败，结果未知: messageId={}, error={}", messageId, ex.getMessage());
+            throw new BizException(ErrorCode.VENDOR_TIMEOUT,
+                    "调用VENDOR_A失败，结果未知: " + ex.getMessage());
         }
+    }
+
+    /**
+     * 判断是否「确定请求未送达」。
+     *
+     * <p>仅当能确认为连接建立失败（{@link ConnectException}）时才返回 true；
+     * 其余情况（含读超时、无法识别的传输异常）一律按「可能已送达」处理，
+     * 因为误判为未送达会导致重复发送。</p>
+     */
+    boolean isDefinitelyNotSent(ResourceAccessException ex) {
+        Throwable cause = ex.getCause();
+        while (cause != null) {
+            if (cause instanceof ConnectException) {
+                return true;
+            }
+            if (cause instanceof SocketTimeoutException) {
+                return false;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 }

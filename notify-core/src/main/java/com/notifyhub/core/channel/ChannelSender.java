@@ -15,7 +15,8 @@ public interface ChannelSender {
     /**
      * 执行真实外发并返回供应商编码与外部流水号。
      *
-     * @throws RuntimeException 外发失败时抛出，由消费者统一落库为终态失败
+     * <p>失败时应抛出带明确错误码的 {@link com.notifyhub.core.common.BizException}：
+     * 「确定未送达」的错误码允许消费端重投，「结果未知」的错误码则直接落 unknown 状态。</p>
      */
     ChannelSendResult send(MessageDispatchTask task);
 }

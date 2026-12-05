@@ -200,6 +200,53 @@ class CallbackControllerTest {
                 .andExpect(jsonPath("$.code").value(ErrorCode.MESSAGE_NOT_FOUND.getCode()));
     }
 
+    @Test
+    void shouldResolveUnknownStatusToDeliveredOnCallback() throws Exception {
+        insertRecord("MSG_CB_UNKNOWN", "BIZ_CB_UNKNOWN", "VA_CB_UNKNOWN", MsgStatus.UNKNOWN);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_UNKNOWN",
+                  "vendorMsgId": "VA_CB_UNKNOWN",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_UNKNOWN");
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertNull(updated.getFailReason());
+    }
+
+    @Test
+    void shouldClearFailReasonWhenCallbackConfirmsDelivery() throws Exception {
+        insertRecord("MSG_CB_CLEAR", "BIZ_CB_CLEAR", "VA_CB_CLEAR", MsgStatus.UNKNOWN);
+        MsgRecord stale = msgRecordMapper.selectByMessageId("MSG_CB_CLEAR");
+        stale.setFailReason("调用VENDOR_A超时，结果未知");
+        msgRecordMapper.updateById(stale);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_CLEAR",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_CLEAR");
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertNull(updated.getFailReason(), "回执确认送达后应清空超时遗留的失败原因");
+    }
+
     private void insertRecord(String messageId, String bizId, String vendorMsgId, int status) {
         msgRecordMapper.insert(MsgRecord.builder()
                 .messageId(messageId)

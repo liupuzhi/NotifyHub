@@ -1,5 +1,6 @@
 package com.notifyhub.core.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.FailReasonHelper;
@@ -13,7 +14,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 /**
- * 外部短信异步回执处理服务（V1 同步直写版）。
+ * 外部短信异步回执处理服务。
+ *
+ * <p>回执是消息终态的权威来源：无论当前是 20（通道已受理）还是 45（结果未知），
+ * 都以回执结果推进到 30/40。</p>
  */
 @Slf4j
 @Service
@@ -46,18 +50,23 @@ public class CallbackService {
                     existing.getMessageId(), existing.getVendorMsgId(), vendorMsgId);
         }
 
-        boolean delivered = Boolean.TRUE.equals(req.getDelivered());
-        MsgRecord.MsgRecordBuilder updateBuilder = MsgRecord.builder()
-                .id(existing.getId())
-                .status(delivered ? MsgStatus.DELIVERED : MsgStatus.FAILED);
-        if (!StringUtils.hasText(existing.getVendorMsgId()) && vendorMsgId != null) {
-            updateBuilder.vendorMsgId(vendorMsgId);
-        }
-        if (!delivered) {
-            updateBuilder.failReason(FailReasonHelper.normalize(req.getFailReason(), DEFAULT_DELIVERY_FAIL_REASON));
+        if (Integer.valueOf(MsgStatus.UNKNOWN).equals(existing.getStatus())) {
+            log.info("回执确认此前超时的消息: messageId={}, delivered={}",
+                    existing.getMessageId(), req.getDelivered());
         }
 
-        msgRecordMapper.updateById(updateBuilder.build());
+        boolean delivered = Boolean.TRUE.equals(req.getDelivered());
+        // 用显式 set 更新：updateById 会忽略 null 字段，无法清空超时遗留的 fail_reason
+        var update = Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getId, existing.getId())
+                .set(MsgRecord::getStatus, delivered ? MsgStatus.DELIVERED : MsgStatus.FAILED)
+                .set(MsgRecord::getFailReason, delivered
+                        ? null
+                        : FailReasonHelper.normalize(req.getFailReason(), DEFAULT_DELIVERY_FAIL_REASON));
+        if (!StringUtils.hasText(existing.getVendorMsgId()) && vendorMsgId != null) {
+            update.set(MsgRecord::getVendorMsgId, vendorMsgId);
+        }
+        msgRecordMapper.update(null, update);
     }
 
     private MsgRecord findRecord(String messageId, String vendorMsgId) {

@@ -28,6 +28,9 @@ notify:
     words-location: classpath:sensitive-words.txt
   mq:
     consumers-enabled: true
+  status:
+    unknown-timeout-seconds: 120
+    reap-interval-ms: 60000
 
 rocketmq:
   name-server: 127.0.0.1:9876
