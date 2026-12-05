@@ -61,3 +61,85 @@ jmeter -n -t jmeter/v1_baseline.jmx -Jthreads=50 -Jramp=0 -JcontinueForever=fals
 | 并发重放 50 并发循环 10s（加压对照） | 16425 | 1635.0 | 27ms | — | 1 成功 / 16424 冲突 |
 
 > `results_*.jtl` 原始明细已加入 `.gitignore`，HTML 报告 `report_*/index.html` 作为基线证据留存。
+
+---
+
+# V2 压测（2.3 验收）
+
+脚本：`v1_baseline.jmx`（复用，`-Jscenario` 区分批次）、`backlog_injector.jmx`（低优积压注入）。
+
+## ① 同步响应对比
+
+```bash
+# VENDOR_A 延迟 500ms
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_A","delayMs":500,"failRate":0.0}'
+
+# 200 并发（与 V1 同口径）
+jmeter -n -t jmeter/v1_baseline.jmx -Jthreads=200 -Jramp=0 -Jduration=45 \
+  -Jscenario=v2sync -JassertMode=success \
+  -l jmeter/results_v2_sync.jtl -e -o jmeter/report_v2_sync
+
+# 50 并发（贴近无排队真实入口耗时）
+jmeter -n -t jmeter/v1_baseline.jmx -Jthreads=50 -Jramp=0 -Jduration=30 \
+  -Jscenario=v2sync50 -JassertMode=success \
+  -l jmeter/results_v2_sync50.jtl -e -o jmeter/report_v2_sync50
+
+# 调大 DB 连接池后再压（定位瓶颈用）
+java -jar notify-core/target/notify-core-0.0.1-SNAPSHOT.jar \
+  --notify.mq.consumers-enabled=false --spring.datasource.hikari.maximum-pool-size=50
+jmeter -n -t jmeter/v1_baseline.jmx -Jthreads=200 -Jramp=0 -Jduration=45 \
+  -Jscenario=hikari50 -JassertMode=success \
+  -l jmeter/results_v2_hikari50.jtl -e -o jmeter/report_v2_hikari50
+```
+
+**实测**：V1 200 并发 `365.9 QPS / 543ms`；V2 50 并发 `1463.9 QPS / 34ms`；池 50 后 200 并发 `3882.3 QPS / 50ms`。
+
+## ② 物理隔离抗积压
+
+```bash
+# 先注入低优积压（需存在 SMS_MARKETING_LOW 模板，priority=2）
+jmeter -n -t jmeter/backlog_injector.jmx -Jthreads=100 -Jramp=0 -Jduration=45 \
+  -l jmeter/results_backlog.jtl -e -o jmeter/report_backlog
+
+# 确认积压（Diff 合计应达 5 万以上）
+podman exec rocketmq-broker sh mqadmin consumerProgress \
+  -n rocketmq-namesrv:9876 -g notify-core-sms-low-group
+
+# 积压中逐条发高优验证码
+for i in $(seq 1 10); do
+  curl -s -o /dev/null -X POST http://localhost:8080/api/v1/messages/send \
+    -H 'Content-Type: application/json' \
+    -d "{\"bizId\":\"sig_$(date +%s%N)_$i\",\"templateCode\":\"SMS_LOGIN_OTP\",\"receiver\":\"13800138000\",\"params\":{\"code\":\"9$i\"}}"
+  sleep 0.8
+done
+```
+
+**实测**：低优积压 7 万条期间，高优 10 条全部 `30 已送达`，端到端 P50 = 1.0s（含 0.5s 供应商延迟），零队头阻塞。
+
+## ③ DFA 与计费护栏
+
+三项拦截均不入库，直接返回错误码：
+
+| 场景 | 响应 |
+| :--- | :--- |
+| 正文含「赌博」 | `4007 触发敏感词拦截: 赌博` |
+| 模板 `${name}` 缺参数 | `4004 模板占位符参数缺失: name` |
+| 205 字（4 条 > 上限 3） | `4010 短信预计计费条数 4 超出上限 3` |
+
+DFA 单次扫描基准（10 词词库，20 万次循环）：命中 12 字 `0.11μs`、未命中 24 字 `0.17μs`、未命中 200 字 `0.65μs`。
+
+## 踩坑记录
+
+压测前务必清空 **MQ 主题与消费组**，否则上一轮遗留消息会混入：
+
+```bash
+for t in MSG_SMS_HIGH_TOPIC MSG_SMS_LOW_TOPIC MSG_EMAIL_TOPIC; do
+  podman exec rocketmq-broker sh mqadmin deleteTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $t
+done
+for g in notify-core-sms-high-group notify-core-sms-low-group notify-core-email-group; do
+  podman exec rocketmq-broker sh mqadmin deleteSubGroup -n rocketmq-namesrv:9876 -c DefaultCluster -g $g
+done
+```
+
+不清会导致旧消息对应的 `msg_record` 已被 truncate，消费时报 `消息流水不存在`，且高优队列被旧数据占满、新验证码排在其后。

@@ -33,3 +33,6 @@ application-local.properties
 # JMeter raw results & HTML reports (keep .jmx scripts; reports are ~3MB each of static assets)
 jmeter/*.jtl
 jmeter/report_*/
+
+# Private analysis docs (local only, not for version control)
+docs/private/
