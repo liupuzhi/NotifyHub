@@ -8,6 +8,15 @@ public final class MsgStatus {
     /** 已受理 */
     public static final int ACCEPTED = 10;
 
+    /**
+     * 发送中（已被某个消费者抢占）。
+     *
+     * <p>消费者外发前先用条件更新把状态从 {@link #ACCEPTED} 改为本状态，
+     * 抢到的一方才有权调用供应商，重复投递的消息因状态已变而直接丢弃。
+     * 外发失败可重试时回退到 {@link #ACCEPTED}，超时则直接转 {@link #UNKNOWN}。</p>
+     */
+    public static final int SENDING = 15;
+
     /** 通道已受理 */
     public static final int VENDOR_ACCEPTED = 20;
 

@@ -1,5 +1,6 @@
 package com.notifyhub.core.mq;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.notifyhub.core.channel.ChannelRouter;
 import com.notifyhub.core.channel.ChannelSendResult;
 import com.notifyhub.core.channel.ChannelSender;
@@ -16,9 +17,12 @@ import org.springframework.stereotype.Component;
 /**
  * 消息投递执行器：同步完成真实外发并回写流水状态。
  *
- * <p>由 MQ 消费线程直接调用。外发失败时按错误码决定处置方式：
- * 「确定未送达」抛出异常交由消费者重投；「结果未知」直接落 {@code status=45} 并 ACK，
- * 避免重复发送，最终状态由供应商回执确认。</p>
+ * <p>幂等性靠「状态抢占」实现：外发前用条件更新把流水从 {@code 10 已受理} 改为
+ * {@code 15 发送中}，只有更新影响行数为 1 的一方才有权调用供应商。同一消息被
+ * 重复投递时，后到者因状态已不是 10 而影响行数为 0，直接放弃，从而避免重复发送。</p>
+ *
+ * <p>外发失败时按错误码决定处置：可重试的把状态回退到 10 后抛出异常交由消费者重投；
+ * 「结果未知」的直接落 {@code 45}，最终状态由供应商回执确认。</p>
  */
 @Slf4j
 @Component
@@ -31,14 +35,57 @@ public class MessageDispatchExecutor {
     private final MsgRecordMapper msgRecordMapper;
 
     /**
-     * 路由到对应渠道策略外发，成功则把流水推进到 20 通道已受理。
+     * 抢占发送权并外发。
      *
+     * @return {@code true} 表示真正执行了外发（无论成功或失败），
+     *         {@code false} 表示未抢到发送权，消息应视作已处理并直接确认
      * @throws RuntimeException 仅在「确定未送达」时抛出，交由消费者重投
      */
-    public void sendAndUpdate(MessageDispatchTask task) {
-        ChannelSender sender = channelRouter.route(task.getChannelType());
-        ChannelSendResult result = sender.send(task);
-        markVendorAccepted(task.getMessageId(), result);
+    public boolean sendAndUpdate(MessageDispatchTask task) {
+        String messageId = task.getMessageId();
+
+        if (!tryClaim(messageId)) {
+            log.info("未抢到发送权，判定为重复投递并丢弃: messageId={}", messageId);
+            return false;
+        }
+
+        try {
+            ChannelSender sender = channelRouter.route(task.getChannelType());
+            ChannelSendResult result = sender.send(task);
+            markVendorAccepted(messageId, result);
+            return true;
+        } catch (RuntimeException ex) {
+            if (isRetryable(ex)) {
+                releaseClaim(messageId);
+            }
+            throw ex;
+        }
+    }
+
+    /**
+     * 抢占发送权：仅当状态为 {@code 10 已受理} 时改为 {@code 15 发送中}。
+     *
+     * <p>条件更新由数据库行锁保证原子性，并发到达的重复消息只有一个能成功。</p>
+     */
+    boolean tryClaim(String messageId) {
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getMessageId, messageId)
+                .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
+                .set(MsgRecord::getStatus, MsgStatus.SENDING));
+        return affected > 0;
+    }
+
+    /**
+     * 释放发送权：把 {@code 15 发送中} 退回 {@code 10 已受理}，让重投的消息能再次抢占。
+     */
+    void releaseClaim(String messageId) {
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getMessageId, messageId)
+                .eq(MsgRecord::getStatus, MsgStatus.SENDING)
+                .set(MsgRecord::getStatus, MsgStatus.ACCEPTED));
+        if (affected == 0) {
+            log.warn("释放发送权未生效，状态可能已被其它流程推进: messageId={}", messageId);
+        }
     }
 
     /**
@@ -71,35 +118,28 @@ public class MessageDispatchExecutor {
     }
 
     private void markVendorAccepted(String messageId, ChannelSendResult result) {
-        try {
-            msgRecordMapper.updateById(MsgRecord.builder()
-                    .id(loadRecordId(messageId))
-                    .vendorCode(result.vendorCode())
-                    .vendorMsgId(result.vendorMsgId())
-                    .status(MsgStatus.VENDOR_ACCEPTED)
-                    .build());
-        } catch (RuntimeException ex) {
-            log.error("回写通道已受理状态失败: messageId={}", messageId, ex);
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getMessageId, messageId)
+                .eq(MsgRecord::getStatus, MsgStatus.SENDING)
+                .set(MsgRecord::getVendorCode, result.vendorCode())
+                .set(MsgRecord::getVendorMsgId, result.vendorMsgId())
+                .set(MsgRecord::getStatus, MsgStatus.VENDOR_ACCEPTED));
+        if (affected == 0) {
+            log.warn("回写通道已受理未生效，状态可能已被其它流程推进: messageId={}", messageId);
         }
     }
 
+    /**
+     * 条件更新状态，避免覆盖已被其它流程推进的记录（如回执已改成 30）。
+     */
     private void updateStatus(String messageId, int status, String failReason) {
-        try {
-            msgRecordMapper.updateById(MsgRecord.builder()
-                    .id(loadRecordId(messageId))
-                    .status(status)
-                    .failReason(failReason)
-                    .build());
-        } catch (RuntimeException ex) {
-            log.error("回写消息状态失败: messageId={}, status={}", messageId, status, ex);
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getMessageId, messageId)
+                .in(MsgRecord::getStatus, MsgStatus.SENDING, MsgStatus.ACCEPTED)
+                .set(MsgRecord::getStatus, status)
+                .set(MsgRecord::getFailReason, failReason));
+        if (affected == 0) {
+            log.warn("回写消息状态未生效: messageId={}, status={}", messageId, status);
         }
-    }
-
-    private Long loadRecordId(String messageId) {
-        MsgRecord record = msgRecordMapper.selectByMessageId(messageId);
-        if (record == null) {
-            throw new IllegalStateException("消息流水不存在: " + messageId);
-        }
-        return record.getId();
     }
 }

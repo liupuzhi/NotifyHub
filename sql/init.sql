@@ -25,7 +25,7 @@ CREATE TABLE `msg_record` (
                               `rendered_content` VARCHAR(1024) NOT NULL COMMENT '渲染后的最终文案',
                               `vendor_code` VARCHAR(32) DEFAULT NULL COMMENT '实际供应商编码',
                               `vendor_msg_id` VARCHAR(64) DEFAULT NULL COMMENT '供应商返回的外部流水号',
-                              `status` TINYINT NOT NULL DEFAULT 10 COMMENT '状态: 10-已受理 20-通道已受理 30-已送达 40-终态失败',
+                              `status` TINYINT NOT NULL DEFAULT 10 COMMENT '状态: 10-已受理 15-发送中 20-通道已受理 30-已送达 40-终态失败 45-结果未知',
                               `fail_reason` VARCHAR(255) DEFAULT NULL COMMENT '失败或拦截原因',
                               `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                               `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',

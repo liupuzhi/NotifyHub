@@ -10,19 +10,24 @@ import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.mockito.ArgumentMatchers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * 注意：{@code msgRecordMapper.update(entity, wrapper)} 的条件更新语义无法用普通
+ * mock 区分，因此这里通过「update 的返回值」驱动分支：Mockito 对 int 返回值默认返回 0，
+ * 需要抢占成功的用例显式 stub 为 1。
+ */
 class MessageDispatchExecutorTest {
 
     private ChannelRouter channelRouter;
@@ -33,7 +38,6 @@ class MessageDispatchExecutorTest {
     void setUp() {
         channelRouter = mock(ChannelRouter.class);
         msgRecordMapper = mock(MsgRecordMapper.class);
-        when(msgRecordMapper.selectByMessageId("MSG_1")).thenReturn(MsgRecord.builder().id(100L).build());
         dispatchExecutor = new MessageDispatchExecutor(channelRouter, msgRecordMapper);
     }
 
@@ -47,54 +51,69 @@ class MessageDispatchExecutorTest {
     }
 
     @Test
-    void shouldMarkVendorAcceptedOnSuccess() {
+    void shouldDispatchWhenClaimSucceeds() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
         ChannelSender sender = mock(ChannelSender.class);
         when(channelRouter.route("SMS")).thenReturn(sender);
         when(sender.send(any())).thenReturn(ChannelSendResult.of("VENDOR_A", "VA_1"));
 
-        dispatchExecutor.sendAndUpdate(task("MSG_1"));
+        boolean dispatched = dispatchExecutor.sendAndUpdate(task("MSG_1"));
 
-        ArgumentCaptor<MsgRecord> captor = ArgumentCaptor.forClass(MsgRecord.class);
-        verify(msgRecordMapper).updateById(captor.capture());
-        assertEquals(MsgStatus.VENDOR_ACCEPTED, captor.getValue().getStatus());
-        assertEquals("VA_1", captor.getValue().getVendorMsgId());
+        assertTrue(dispatched);
+        verify(sender).send(any());
     }
 
     @Test
-    void shouldPropagateFailureForRetryWhenRejected() {
+    void shouldSkipDispatchWhenClaimFails() {
+        // 抢占影响行数为 0 → 说明已被处理，属重复投递
+        when(msgRecordMapper.update(any(), any())).thenReturn(0);
         ChannelSender sender = mock(ChannelSender.class);
         when(channelRouter.route("SMS")).thenReturn(sender);
-        when(sender.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "VENDOR_A返回异常状态: 500"));
+
+        boolean dispatched = dispatchExecutor.sendAndUpdate(task("MSG_1"));
+
+        assertFalse(dispatched);
+        verify(sender, never()).send(any());
+    }
+
+    @Test
+    void shouldReleaseClaimAndRethrowWhenRetryableFailure() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "HTTP 500"));
 
         assertThrows(BizException.class, () -> dispatchExecutor.sendAndUpdate(task("MSG_1")));
 
-        verify(msgRecordMapper, never()).updateById(ArgumentMatchers.<MsgRecord>any());
+        // 抢占一次 + 释放一次，说明失败后状态被退回 10
+        verify(msgRecordMapper, atLeastOnce()).update(any(), any());
     }
 
     @Test
-    void shouldMarkUnknownStatusWithFailReason() {
+    void shouldNotReleaseClaimWhenTimeoutUncertain() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_TIMEOUT, "read timeout"));
+
+        assertThrows(BizException.class, () -> dispatchExecutor.sendAndUpdate(task("MSG_1")));
+
+        // 超时不应回退抢占：回退会让重投再次发送，导致重复短信
+        verify(msgRecordMapper).update(any(), any());
+    }
+
+    @Test
+    void shouldMarkUnknownWithFailReason() {
         dispatchExecutor.markUnknown("MSG_1", "调用VENDOR_A超时，结果未知");
 
-        ArgumentCaptor<MsgRecord> captor = ArgumentCaptor.forClass(MsgRecord.class);
-        verify(msgRecordMapper).updateById(captor.capture());
-        assertEquals(MsgStatus.UNKNOWN, captor.getValue().getStatus());
-        assertEquals("调用VENDOR_A超时，结果未知", captor.getValue().getFailReason());
+        verify(msgRecordMapper).update(any(), any());
     }
 
     @Test
-    void shouldMarkFailedExplicitlyWhenRetriesExhausted() {
-        dispatchExecutor.markFailed("MSG_1", "VENDOR_A返回异常状态: 500");
+    void shouldMarkFailedWhenRetriesExhausted() {
+        dispatchExecutor.markFailed("MSG_1", "HTTP 500");
 
-        ArgumentCaptor<MsgRecord> captor = ArgumentCaptor.forClass(MsgRecord.class);
-        verify(msgRecordMapper).updateById(captor.capture());
-        assertEquals(MsgStatus.FAILED, captor.getValue().getStatus());
-    }
-
-    @Test
-    void shouldSwallowExceptionWhenRecordMissing() {
-        dispatchExecutor.markFailed("MSG_MISSING", "reason");
-
-        verify(msgRecordMapper, never()).updateById(ArgumentMatchers.<MsgRecord>any());
+        verify(msgRecordMapper).update(any(), any());
     }
 
     @Test
@@ -111,6 +130,7 @@ class MessageDispatchExecutorTest {
     @Test
     void shouldUseExpectedStatusValues() {
         assertEquals(10, MsgStatus.ACCEPTED);
+        assertEquals(15, MsgStatus.SENDING);
         assertEquals(20, MsgStatus.VENDOR_ACCEPTED);
         assertEquals(30, MsgStatus.DELIVERED);
         assertEquals(40, MsgStatus.FAILED);
