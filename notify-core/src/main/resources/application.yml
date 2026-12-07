@@ -9,6 +9,12 @@ spring:
     url: jdbc:mysql://127.0.0.1:3306/notify_hub?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
     password: 807523
+    hikari:
+      # 实测依据见 plan.md 2.3 连接池容量扫描：20 之后收益显著递减，
+      # 30 在吞吐（3300 QPS）与连接占用之间取得平衡，约为 CPU 核数的 2.5 倍
+      maximum-pool-size: 30
+      minimum-idle: 10
+      connection-timeout: 3000
 
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**/*.xml
