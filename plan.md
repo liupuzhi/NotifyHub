@@ -505,6 +505,41 @@ UPDATE msg_record
 
 > **已知限制**：`mock-vendor` 不做按 `messageId` 的幂等去重，因此无法在本地验证「真实供应商重复发送」场景。生产中仍需与供应商约定幂等键，作为兜底。
 
+##### 入口原子性：RocketMQ 事务消息（2026-12-08）
+
+**问题（对应 issues 2.1）**：原 `MqDispatchHandler` 先 `insert` 流水（`status=10`）再 `syncSend`，两步之间进程崩溃会留下「库里有 `10`、MQ 里没消息」的悬空记录，且 `StuckStatusReaper` 只处理 `15/45`，不处理 `10`。
+
+**方案**：改用 RocketMQ 事务消息，把「写初始流水」变成半消息的本地事务，由 broker 的提交/回查裁决两边的原子性。
+
+| 类 | 职责 |
+| :--- | :--- |
+| `chain/handler/MqDispatchHandler` | 只生成 `messageId`、构造 task、调用 `TransactionalMessageSender`，不再直接写库/发消息 |
+| `mq/TransactionalMessageSender` | `sendMessageInTransaction` 发半消息；按 `SendStatus` 与 `LocalTransactionState` 决定成功 / 4005 / 5000 |
+| `mq/MsgRecordTransactionListener` | `@RocketMQTransactionListener`；`executeLocalTransaction` 用 `TransactionTemplate` 写 `10` 并返回 COMMIT/ROLLBACK；`checkLocalTransaction` 按 `messageId` 查库恢复状态 |
+
+**时序**：producer 发半消息（消费者不可见）→ 同线程回调 `executeLocalTransaction` 写库并提交 → 返回 COMMIT → broker 转正 → 消费者可见。
+
+| 崩溃位置 | 结果 |
+| :--- | :--- |
+| 半消息已发、写库未完成 | 库里无行，broker 回查 → ROLLBACK，半消息丢弃 |
+| 写库已提交、回报 COMMIT 前崩溃 | 回查按 `messageId` 查到行 → COMMIT，消息补投 |
+| 重复 bizId / 写库失败 | 本地事务回滚 → ROLLBACK，无悬空记录，上游收到 4005 / 5000 |
+
+**关键约束**：`executeLocalTransaction` 必须用 `TransactionTemplate` 显式提交后再返回 COMMIT（`@Transactional` 的提交发生在方法返回之后，直接 return 会制造「消息已提交、流水未落库」的反向窗口）。生产调用链 `MessageService.sendMessage` 非事务方法，REQUIRED 传播在 `executeWithoutResult` 返回前完成真实提交。
+
+**验证（真实 RocketMQ 5.1.4 + MySQL 8.0.44）**：
+
+| 场景 | 结果 |
+| :--- | :--- |
+| 新 bizId 发送 | `code=0`，`msg_record.status=10`，topic offset +1 |
+| 同 bizId 再发 | `code=4005`，topic offset 增量 0，库中仍 1 行（半消息被回滚） |
+| 提交消息被消费（开启消费者） | `10 → 20`，`vendor_code=VENDOR_A`、`vendor_msg_id=VA_...`，证明消息体格式未变 |
+| 回查分支 | 新增 `MsgRecordTransactionListenerTest` 3 例，覆盖 COMMIT / ROLLBACK |
+
+全量测试 79 个通过（新增 3 个）。
+
+**边界**：本方案只关闭入口「写库了但消息没进 MQ」的窗口。issues 2.3 的 `15 → 10` 回退后消息已被 ACK、不会自动重投的问题仍在，仍需单独的补偿重投任务。
+
 ##### 补充对照：V1 在连接池 50 下的表现（2026-12-05）
 
 为确认 V2 的连接池瓶颈结论、并验证 V1 的真实瓶颈归属，用 `git worktree` 检出 V1 提交 `5e2b986` 单独构建实测（`VENDOR_A` 延迟 `500ms`，`notify-core` 无 MQ 与消费者）。
