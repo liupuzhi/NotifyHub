@@ -29,6 +29,21 @@ public class MockExceptionHandler {
     }
 
     /**
+     * 处理同一幂等键被不同内容复用，返回 HTTP 409。
+     */
+    @ExceptionHandler(MockIdempotencyConflictException.class)
+    public ResponseEntity<Map<String, String>> handleIdempotencyConflict(MockIdempotencyConflictException ex) {
+        log.warn("[ALERT] 幂等冲突响应: vendor={}, messageId={}, message={}",
+                ex.getVendorType().getCode(), ex.getMessageId(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of(
+                        "vendorCode", ex.getVendorType().getCode(),
+                        "messageId", ex.getMessageId(),
+                        "message", ex.getMessage()
+                ));
+    }
+
+    /**
      * 处理配置参数校验异常，返回 HTTP 400。
      */
     @ExceptionHandler(IllegalArgumentException.class)

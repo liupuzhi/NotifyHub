@@ -19,19 +19,27 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class MockVendorServiceTest {
 
     @Mock
     private MockCallbackDispatcher callbackDispatcher;
+
+    @Mock
+    private VendorIdempotencyStore idempotencyStore;
 
     private MockVendorProperties properties;
     private AtomicReference<Double> randomValue;
@@ -41,7 +49,67 @@ class MockVendorServiceTest {
     void setUp() {
         properties = new MockVendorProperties();
         randomValue = new AtomicReference<>(0.5);
-        mockVendorService = new MockVendorService(properties, callbackDispatcher, randomValue::get);
+        mockVendorService = new MockVendorService(properties, callbackDispatcher, idempotencyStore, randomValue::get);
+        // 默认放行，保证原有非幂等用例行为不变
+        lenient().when(idempotencyStore.tryClaim(any(), any(), any(), any()))
+                .thenReturn(new VendorIdempotencyStore.ClaimResult.Granted());
+    }
+
+    @Test
+    void shouldReuseExistingVendorMsgIdWhenClaimReportsDuplicate() {
+        when(idempotencyStore.tryClaim(eq(MockVendorType.VENDOR_A), eq("MSG_DUP"), any(), any()))
+                .thenReturn(new VendorIdempotencyStore.ClaimResult.Duplicate("VA_EXISTING"));
+
+        MockSendResp resp = mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_DUP", "13800138000", "验证码：123456"));
+
+        assertEquals("VA_EXISTING", resp.getVendorMsgId());
+        VendorRuntimeState state = mockVendorService.getState(MockVendorType.VENDOR_A);
+        assertEquals(0, state.getAcceptedCount(), "重复请求不得真正受理");
+        assertEquals(1, state.getDuplicateSuppressedCount());
+        verifyNoInteractions(callbackDispatcher);
+        verify(idempotencyStore, never()).markSucceeded(any(), any(), any());
+    }
+
+    @Test
+    void shouldBackfillVendorMsgIdAfterSuccessfulSend() {
+        MockSendResp resp = mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_OK_1", "13800138000", "验证码：123456"));
+
+        verify(idempotencyStore).markSucceeded(MockVendorType.VENDOR_A, "MSG_OK_1", resp.getVendorMsgId());
+        verify(idempotencyStore, never()).release(any(), any());
+    }
+
+    @Test
+    void shouldReleaseClaimWhenVendorFailsSoRetryCanResend() {
+        VendorRuntimeState state = mockVendorService.getState(MockVendorType.VENDOR_A);
+        state.updateConfig(new VendorConfigSnapshot(0L, 1.0, 200L, 0.0));
+
+        assertThrows(MockVendorException.class, () -> mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_FAIL_RELEASE", "13800138000", "hi")));
+
+        verify(idempotencyStore).release(MockVendorType.VENDOR_A, "MSG_FAIL_RELEASE");
+        verify(idempotencyStore, never()).markSucceeded(any(), any(), any());
+    }
+
+    @Test
+    void shouldBypassIdempotencyWhenDisabled() {
+        properties.getIdempotency().setEnabled(false);
+
+        MockSendResp first = mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_BYPASS", "13800138000", "验证码：123456"));
+        MockSendResp second = mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_BYPASS", "13800138000", "验证码：123456"));
+
+        assertNotEquals(first.getVendorMsgId(), second.getVendorMsgId());
+        verifyNoInteractions(idempotencyStore);
+    }
+
+    @Test
+    void shouldBypassIdempotencyWhenMessageIdMissing() {
+        mockVendorService.send(MockVendorType.VENDOR_A, new MockSendReq("  ", "13800138000", "hi"));
+
+        verifyNoInteractions(idempotencyStore);
     }
 
     @Test

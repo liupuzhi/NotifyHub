@@ -41,3 +41,22 @@ CREATE TABLE `msg_record` (
 -- 预置一条登录验证码测试模板
 INSERT INTO `msg_template` (`template_code`, `channel_type`, `priority`, `content`, `status`)
 VALUES ('SMS_LOGIN_OTP', 'SMS', 1, '您的登录验证码是 ${code}，5分钟内有效。', 1);
+
+-- 3. 模拟供应商侧业务幂等表（独立的 mock_vendor 库，与中台库物理隔离）
+CREATE DATABASE IF NOT EXISTS mock_vendor DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE mock_vendor;
+
+CREATE TABLE `vendor_idempotency` (
+                                      `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+                                      `vendor_code` VARCHAR(32) NOT NULL COMMENT '供应商编码: VENDOR_A / VENDOR_B',
+                                      `message_id` VARCHAR(64) NOT NULL COMMENT '中台全局唯一消息ID，幂等键组成部分',
+                                      `receiver` VARCHAR(64) NOT NULL COMMENT '接收人，用于指纹校验',
+                                      `content_hash` CHAR(32) NOT NULL COMMENT '文案MD5，用于指纹校验',
+                                      `status` TINYINT NOT NULL DEFAULT 0 COMMENT '状态: 0-发送中 1-已受理',
+                                      `vendor_msg_id` VARCHAR(64) DEFAULT NULL COMMENT '成功后回填的外部流水号',
+                                      `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                                      `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                                      PRIMARY KEY (`id`),
+                                      UNIQUE KEY `uk_vendor_message` (`vendor_code`, `message_id`),
+                                      KEY `idx_status_time` (`status`, `update_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='供应商侧业务幂等表';

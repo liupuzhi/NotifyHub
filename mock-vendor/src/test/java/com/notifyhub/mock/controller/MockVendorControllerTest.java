@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -36,6 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
 class MockVendorControllerTest {
 
     private static HttpServer callbackServer;
@@ -83,6 +85,7 @@ class MockVendorControllerTest {
     @BeforeEach
     void resetState() {
         receivedCallbacks.clear();
+        mockVendorService.resetIdempotency();
         for (MockVendorType vendorType : MockVendorType.values()) {
             mockVendorService.getState(vendorType)
                     .updateConfig(new VendorConfigSnapshot(0L, 0.0, 20L, 0.0));
@@ -304,6 +307,117 @@ class MockVendorControllerTest {
             Thread.sleep(20L);
         }
         assertEquals(1L, deliveredDelta);
+    }
+
+    @Test
+    void shouldReuseVendorMsgIdAndSkipCallbackOnDuplicateMessageId() throws Exception {
+        VendorRuntimeState state = mockVendorService.getState(MockVendorType.VENDOR_A);
+        long beforeAccepted = state.getAcceptedCount();
+        long beforeSuppressed = state.getDuplicateSuppressedCount();
+
+        String body = """
+                {
+                  "messageId": "MSG_IDEM_DUP",
+                  "receiver": "13800138000",
+                  "content": "重复投递测试"
+                }
+                """;
+
+        String first = objectMapper.readTree(mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString()).path("vendorMsgId").asText();
+
+        String callbackBody = receivedCallbacks.poll(3, TimeUnit.SECONDS);
+        assertNotNull(callbackBody, "首次受理应触发异步回执");
+
+        String second = objectMapper.readTree(mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString()).path("vendorMsgId").asText();
+
+        assertEquals(first, second, "重复请求必须复用同一外部流水号");
+        Thread.sleep(80L);
+        assertTrue(receivedCallbacks.isEmpty(), "重复请求不得再次调度回执");
+
+        assertEquals(beforeAccepted + 1, state.getAcceptedCount(), "供应商只应真正受理一次");
+        assertEquals(beforeSuppressed + 1, state.getDuplicateSuppressedCount());
+    }
+
+    @Test
+    void shouldReturnConflictWhenSameMessageIdCarriesDifferentContent() throws Exception {
+        VendorRuntimeState state = mockVendorService.getState(MockVendorType.VENDOR_A);
+        long beforeAccepted = state.getAcceptedCount();
+
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_IDEM_CONFLICT",
+                                  "receiver": "13800138000",
+                                  "content": "原始文案"
+                                }
+                                """))
+                .andExpect(status().isOk());
+        receivedCallbacks.poll(3, TimeUnit.SECONDS);
+
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_IDEM_CONFLICT",
+                                  "receiver": "13800138000",
+                                  "content": "被篡改的文案"
+                                }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.messageId").value("MSG_IDEM_CONFLICT"));
+
+        assertEquals(beforeAccepted + 1, state.getAcceptedCount(), "冲突请求不得产生新的受理");
+    }
+
+    @Test
+    void shouldAllowResendAfterFailureReleasesClaim() throws Exception {
+        VendorRuntimeState state = mockVendorService.getState(MockVendorType.VENDOR_A);
+        long beforeAccepted = state.getAcceptedCount();
+        long beforeFailed = state.getFailedCount();
+        long beforeSuppressed = state.getDuplicateSuppressedCount();
+
+        state.updateConfig(new VendorConfigSnapshot(0L, 1.0, 20L, 0.0));
+
+        String body = """
+                {
+                  "messageId": "MSG_IDEM_RETRY",
+                  "receiver": "13800138000",
+                  "content": "失败后重试"
+                }
+                """;
+
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isInternalServerError());
+
+        state.updateConfig(new VendorConfigSnapshot(0L, 0.0, 20L, 0.0));
+
+        String vendorMsgId = objectMapper.readTree(mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString()).path("vendorMsgId").asText();
+
+        assertTrue(vendorMsgId.startsWith("VA_"));
+        assertEquals(beforeFailed + 1, state.getFailedCount());
+        assertEquals(beforeAccepted + 1, state.getAcceptedCount(), "失败释放抢占后重试应真正受理");
+        assertEquals(beforeSuppressed, state.getDuplicateSuppressedCount(), "失败重试不属于重复抑制");
     }
 
     @Test

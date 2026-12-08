@@ -7,6 +7,7 @@ public record VendorStatsSnapshot(
         long totalRequests,
         long acceptedCount,
         long failedCount,
+        long duplicateSuppressedCount,
         long callbackDeliveredCount,
         long callbackUndeliveredCount,
         long callbackErrorCount

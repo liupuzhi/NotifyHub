@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 /**
  * 模拟外部短信供应商接收接口。
  */
@@ -44,5 +46,13 @@ public class MockVendorController {
     @PostMapping("/config")
     public MockConfigResp configure(@RequestBody(required = false) MockConfigReq req) {
         return mockVendorService.updateOrGetConfig(req);
+    }
+
+    /**
+     * 清空供应商侧幂等记录，供压测场景在运行前重置状态。
+     */
+    @PostMapping("/idempotency/reset")
+    public Map<String, Object> resetIdempotency() {
+        return Map.of("cleared", mockVendorService.resetIdempotency());
     }
 }

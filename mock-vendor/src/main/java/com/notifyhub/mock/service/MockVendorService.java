@@ -32,15 +32,20 @@ public class MockVendorService {
 
     private final Map<MockVendorType, VendorRuntimeState> vendorStates;
     private final MockCallbackDispatcher callbackDispatcher;
+    private final VendorIdempotencyStore idempotencyStore;
+    private final MockVendorProperties properties;
     private final DoubleSupplier randomSupplier;
 
     @Autowired
-    public MockVendorService(MockVendorProperties properties, MockCallbackDispatcher callbackDispatcher) {
-        this(properties, callbackDispatcher, () -> ThreadLocalRandom.current().nextDouble());
+    public MockVendorService(MockVendorProperties properties,
+                             MockCallbackDispatcher callbackDispatcher,
+                             VendorIdempotencyStore idempotencyStore) {
+        this(properties, callbackDispatcher, idempotencyStore, () -> ThreadLocalRandom.current().nextDouble());
     }
 
     MockVendorService(MockVendorProperties properties,
                       MockCallbackDispatcher callbackDispatcher,
+                      VendorIdempotencyStore idempotencyStore,
                       DoubleSupplier randomSupplier) {
         this.vendorStates = new EnumMap<>(MockVendorType.class);
         for (MockVendorType vendorType : MockVendorType.values()) {
@@ -48,16 +53,53 @@ public class MockVendorService {
                     new VendorRuntimeState(vendorType, properties.toInitialSnapshot(vendorType)));
         }
         this.callbackDispatcher = callbackDispatcher;
+        this.idempotencyStore = idempotencyStore;
+        this.properties = properties;
         this.randomSupplier = randomSupplier;
     }
 
     /**
-     * 模拟外部供应商受理短信请求：执行延迟、故障注入并异步回调中台。
+     * 模拟外部供应商受理短信请求。
+     *
+     * <p>先按 {@code vendorCode + messageId} 抢占业务幂等键，只有抢占成功者才会真正执行
+     * 延迟注入、故障注入、流水号生成与异步回执；重复请求直接复用已有流水号，
+     * 因此 RocketMQ 的重复投递与人工补发都不会让用户收到两条短信。</p>
      */
     public MockSendResp send(MockVendorType vendorType, MockSendReq req) {
         VendorRuntimeState state = getState(vendorType);
         state.incrementTotalRequests();
 
+        String messageId = trimToNull(req != null ? req.getMessageId() : null);
+        if (!properties.getIdempotency().isEnabled() || messageId == null) {
+            return doSend(vendorType, state, req);
+        }
+
+        String receiver = req.getReceiver();
+        String contentHash = VendorIdempotencyStore.contentHashOf(req.getContent());
+        VendorIdempotencyStore.ClaimResult claim =
+                idempotencyStore.tryClaim(vendorType, messageId, receiver, contentHash);
+
+        if (claim instanceof VendorIdempotencyStore.ClaimResult.Duplicate duplicate) {
+            state.incrementDuplicateSuppressedCount();
+            log.info("判定为重复请求并跳过发送: vendor={}, messageId={}, vendorMsgId={}",
+                    vendorType.getCode(), messageId, duplicate.vendorMsgId());
+            return new MockSendResp(duplicate.vendorMsgId());
+        }
+
+        try {
+            MockSendResp resp = doSend(vendorType, state, req);
+            idempotencyStore.markSucceeded(vendorType, messageId, resp.getVendorMsgId());
+            return resp;
+        } catch (RuntimeException ex) {
+            idempotencyStore.release(vendorType, messageId);
+            throw ex;
+        }
+    }
+
+    /**
+     * 执行一次真实的供应商受理流程：延迟注入、故障注入、生成流水号并调度异步回执。
+     */
+    private MockSendResp doSend(MockVendorType vendorType, VendorRuntimeState state, MockSendReq req) {
         VendorConfigSnapshot config = state.getConfig();
         simulateDelay(vendorType, state, config.delayMs());
 
@@ -87,6 +129,15 @@ public class MockVendorService {
                     new VendorStatusResp(vendorType.getCode(), state.getConfig(), state.snapshotStats()));
         }
         return new MockConfigResp(updatedVendor, vendors);
+    }
+
+    /**
+     * 清空全部幂等记录，返回被清除的行数。
+     */
+    public int resetIdempotency() {
+        int cleared = idempotencyStore.resetAll();
+        log.info("已清空供应商侧幂等记录: cleared={}", cleared);
+        return cleared;
     }
 
     /**

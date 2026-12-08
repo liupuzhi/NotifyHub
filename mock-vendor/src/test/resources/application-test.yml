@@ -1,0 +1,13 @@
+# 测试环境专用配置：集成测试直接连真实 MySQL 验证唯一索引的幂等语义
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://127.0.0.1:3306/mock_vendor?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: 807523
+
+mock:
+  idempotency:
+    # 集成测试里缩短轮询与等待，避免用例被默认 5s 等待拖慢
+    wait-timeout-ms: 2000
+    poll-interval-ms: 20

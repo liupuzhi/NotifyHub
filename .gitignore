@@ -36,3 +36,6 @@ jmeter/report_*/
 
 # Private analysis docs (local only, not for version control)
 docs/private/
+
+# Local agent session data
+.commandcode/

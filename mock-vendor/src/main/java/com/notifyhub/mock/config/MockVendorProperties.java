@@ -30,6 +30,9 @@ public class MockVendorProperties {
     /** 备用供应商 VENDOR_B 默认故障注入配置 */
     private VendorSetting vendorB = new VendorSetting();
 
+    /** 供应商侧业务幂等配置 */
+    private IdempotencyProperties idempotency = new IdempotencyProperties();
+
     /**
      * 按供应商枚举读取初始配置快照。
      */
@@ -68,5 +71,30 @@ public class MockVendorProperties {
         private int corePoolSize = 16;
         private int maxPoolSize = 64;
         private int queueCapacity = 50000;
+    }
+
+    /**
+     * 供应商侧业务幂等配置。
+     */
+    @Data
+    public static class IdempotencyProperties {
+
+        /** 是否启用业务幂等（关闭后同一 messageId 会重复发送，用于压测前后对照） */
+        private boolean enabled = true;
+
+        /** 「发送中」记录的最长存活时间，超时视为抢占者已崩溃，可由后续请求接管 */
+        private long staleInFlightMs = 60000L;
+
+        /** 「已受理」记录的保鲜期，需覆盖 MQ 最大重投跨度 */
+        private long expireAfterMs = 86400000L;
+
+        /** 过期记录清理间隔 */
+        private long cleanupIntervalMs = 60000L;
+
+        /** 重复请求等待在途发送完成的最长时间，与中台 readTimeout 对齐 */
+        private long waitTimeoutMs = 5000L;
+
+        /** 等待在途完成时的轮询间隔 */
+        private long pollIntervalMs = 100L;
     }
 }

@@ -16,6 +16,7 @@ public class VendorRuntimeState {
     private final AtomicLong totalRequests = new AtomicLong();
     private final AtomicLong acceptedCount = new AtomicLong();
     private final AtomicLong failedCount = new AtomicLong();
+    private final AtomicLong duplicateSuppressedCount = new AtomicLong();
     private final AtomicLong callbackDeliveredCount = new AtomicLong();
     private final AtomicLong callbackUndeliveredCount = new AtomicLong();
     private final AtomicLong callbackErrorCount = new AtomicLong();
@@ -55,6 +56,7 @@ public class VendorRuntimeState {
                 totalRequests.get(),
                 acceptedCount.get(),
                 failedCount.get(),
+                duplicateSuppressedCount.get(),
                 callbackDeliveredCount.get(),
                 callbackUndeliveredCount.get(),
                 callbackErrorCount.get()
@@ -71,6 +73,10 @@ public class VendorRuntimeState {
 
     public long incrementFailedCount() {
         return failedCount.incrementAndGet();
+    }
+
+    public long incrementDuplicateSuppressedCount() {
+        return duplicateSuppressedCount.incrementAndGet();
     }
 
     public long incrementCallbackDeliveredCount() {
@@ -95,6 +101,10 @@ public class VendorRuntimeState {
 
     public long getFailedCount() {
         return failedCount.get();
+    }
+
+    public long getDuplicateSuppressedCount() {
+        return duplicateSuppressedCount.get();
     }
 
     public long getCallbackDeliveredCount() {

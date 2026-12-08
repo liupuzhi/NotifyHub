@@ -4,6 +4,21 @@ server:
 spring:
   application:
     name: mock-vendor
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://127.0.0.1:3306/mock_vendor?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: 807523
+    hikari:
+      # 供应商侧只做幂等表读写，压力远低于中台，30 够用且不与 notify-core 争抢 max_connections
+      maximum-pool-size: 30
+      minimum-idle: 10
+      connection-timeout: 3000
+
+mybatis-plus:
+  type-aliases-package: com.notifyhub.mock.model.entity
+  configuration:
+    map-underscore-to-camel-case: true
 
 mock:
   callback-url: http://localhost:8080/api/v1/callback/sms
@@ -14,6 +29,16 @@ mock:
     core-pool-size: 16
     max-pool-size: 64
     queue-capacity: 50000
+  idempotency:
+    enabled: true
+    # 发送中状态的最长存活时间，必须大于延迟注入上限 + 中台 readTimeout
+    stale-in-flight-ms: 60000
+    # 已受理记录的保鲜期，需覆盖 RocketMQ 最大重投跨度
+    expire-after-ms: 86400000
+    cleanup-interval-ms: 60000
+    # 重复请求等待在途发送完成的最长时间，与中台 readTimeout 对齐
+    wait-timeout-ms: 5000
+    poll-interval-ms: 100
   vendor-a:
     delay-ms: 0
     fail-rate: 0.0
