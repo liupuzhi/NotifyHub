@@ -1,5 +1,6 @@
 package com.notifyhub.core.mq;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.notifyhub.core.channel.ChannelRouter;
 import com.notifyhub.core.channel.ChannelSendResult;
@@ -30,6 +31,8 @@ import org.springframework.stereotype.Component;
 public class MessageDispatchExecutor {
 
     private static final String DEFAULT_SEND_FAIL_REASON = "外部通道发送失败";
+
+    private static final int MANUAL_REVIEW_REQUIRED = 1;
 
     private final ChannelRouter channelRouter;
     private final MsgRecordMapper msgRecordMapper;
@@ -106,15 +109,18 @@ public class MessageDispatchExecutor {
      */
     public void markUnknown(String messageId, String reason) {
         updateStatus(messageId, MsgStatus.UNKNOWN,
-                FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知"));
+                FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知"), null, false);
     }
 
     /**
-     * 落库终态失败（重试耗尽时由消费者调用）。
+     * 落库终态失败并标记待人工介入（重试耗尽时由消费者调用）。
+     *
+     * <p>重试耗尽后消息会被确认、不再投递，因此这里保留结构化错误码并置
+     * {@code manual_review=1}，供运维按 {@code manual_review=1} 检索并人工处理。</p>
      */
-    public void markFailed(String messageId, String reason) {
+    public void markFailed(String messageId, String reason, int errorCode) {
         updateStatus(messageId, MsgStatus.FAILED,
-                FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON));
+                FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON), errorCode, true);
     }
 
     private void markVendorAccepted(String messageId, ChannelSendResult result) {
@@ -132,12 +138,20 @@ public class MessageDispatchExecutor {
     /**
      * 条件更新状态，避免覆盖已被其它流程推进的记录（如回执已改成 30）。
      */
-    private void updateStatus(String messageId, int status, String failReason) {
-        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+    private void updateStatus(String messageId, int status, String failReason,
+                              Integer errorCode, boolean manualReview) {
+        LambdaUpdateWrapper<MsgRecord> update = Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .in(MsgRecord::getStatus, MsgStatus.SENDING, MsgStatus.ACCEPTED)
                 .set(MsgRecord::getStatus, status)
-                .set(MsgRecord::getFailReason, failReason));
+                .set(MsgRecord::getFailReason, failReason);
+        if (errorCode != null) {
+            update.set(MsgRecord::getErrorCode, errorCode);
+        }
+        if (manualReview) {
+            update.set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED);
+        }
+        int affected = msgRecordMapper.update(null, update);
         if (affected == 0) {
             log.warn("回写消息状态未生效: messageId={}, status={}", messageId, status);
         }

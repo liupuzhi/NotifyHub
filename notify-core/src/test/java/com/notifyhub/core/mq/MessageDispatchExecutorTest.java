@@ -111,7 +111,7 @@ class MessageDispatchExecutorTest {
 
     @Test
     void shouldMarkFailedWhenRetriesExhausted() {
-        dispatchExecutor.markFailed("MSG_1", "HTTP 500");
+        dispatchExecutor.markFailed("MSG_1", "HTTP 500", ErrorCode.VENDOR_REJECTED.getCode());
 
         verify(msgRecordMapper).update(any(), any());
     }

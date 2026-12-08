@@ -247,6 +247,33 @@ class CallbackControllerTest {
         assertNull(updated.getFailReason(), "回执确认送达后应清空超时遗留的失败原因");
     }
 
+    @Test
+    void shouldClearManualReviewWhenCallbackResolvesUnknown() throws Exception {
+        insertRecord("MSG_CB_MANUAL", "BIZ_CB_MANUAL", "VA_CB_MANUAL", MsgStatus.UNKNOWN);
+        MsgRecord stale = msgRecordMapper.selectByMessageId("MSG_CB_MANUAL");
+        stale.setManualReview(1);
+        stale.setFailReason("抢占发送权后未完成外发，结果未知，待人工核对");
+        msgRecordMapper.updateById(stale);
+
+        String body = """
+                {
+                  "messageId": "MSG_CB_MANUAL",
+                  "vendorMsgId": "VA_CB_MANUAL",
+                  "delivered": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_MANUAL");
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertEquals(0, updated.getManualReview(), "回执确认后应清空人工介入标记");
+        assertNull(updated.getFailReason());
+    }
+
     private void insertRecord(String messageId, String bizId, String vendorMsgId, int status) {
         msgRecordMapper.insert(MsgRecord.builder()
                 .messageId(messageId)

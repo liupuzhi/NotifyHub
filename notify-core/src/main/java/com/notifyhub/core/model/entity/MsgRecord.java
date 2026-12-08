@@ -51,6 +51,12 @@ public class MsgRecord {
     /** 失败或拦截原因 */
     private String failReason;
 
+    /** 失败错误码（结构化，便于按原因分类处理） */
+    private Integer errorCode;
+
+    /** 是否需要人工介入: 1-是 0-否 */
+    private Integer manualReview;
+
     /** 创建时间 */
     private LocalDateTime createTime;
 

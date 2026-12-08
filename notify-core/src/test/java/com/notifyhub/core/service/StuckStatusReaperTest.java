@@ -27,25 +27,26 @@ class StuckStatusReaperTest {
     private MsgRecordMapper msgRecordMapper;
 
     @Test
-    void shouldResetStuckSendingBackToAccepted() {
+    void shouldMarkStaleSendingAsUnknown() {
         insert("MSG_STUCK_15", "BIZ_STUCK_15", MsgStatus.SENDING);
         backdate("MSG_STUCK_15", 10);
 
-        int reverted = reaper.revertStuckSending();
+        int marked = reaper.markStaleSendingAsUnknown();
 
-        assertEquals(1, reverted);
+        assertEquals(1, marked);
         MsgRecord record = msgRecordMapper.selectByMessageId("MSG_STUCK_15");
-        assertEquals(MsgStatus.ACCEPTED, record.getStatus());
-        assertEquals("抢占发送权后未完成外发，已重置为待发送", record.getFailReason());
+        assertEquals(MsgStatus.UNKNOWN, record.getStatus());
+        assertEquals("抢占发送权后未完成外发，结果未知，待人工核对", record.getFailReason());
+        assertEquals(1, record.getManualReview());
     }
 
     @Test
     void shouldKeepFreshSendingUntouched() {
         insert("MSG_FRESH_15", "BIZ_FRESH_15", MsgStatus.SENDING);
 
-        int reverted = reaper.revertStuckSending();
+        int marked = reaper.markStaleSendingAsUnknown();
 
-        assertEquals(0, reverted);
+        assertEquals(0, marked);
         assertEquals(MsgStatus.SENDING,
                 msgRecordMapper.selectByMessageId("MSG_FRESH_15").getStatus());
     }
@@ -64,11 +65,25 @@ class StuckStatusReaperTest {
     }
 
     @Test
+    void shouldKeepManualReviewFlagWhenStaleSendingReapedToFailed() {
+        insert("MSG_STUCK_LATE", "BIZ_STUCK_LATE", MsgStatus.SENDING);
+        backdate("MSG_STUCK_LATE", 10);
+        assertEquals(1, reaper.markStaleSendingAsUnknown());
+
+        backdate("MSG_STUCK_LATE", 10);
+        assertEquals(1, reaper.reapExpiredUnknown());
+
+        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_STUCK_LATE");
+        assertEquals(MsgStatus.FAILED, record.getStatus());
+        assertEquals(1, record.getManualReview());
+    }
+
+    @Test
     void shouldNotTouchOtherStatuses() {
         insert("MSG_DONE_30", "BIZ_DONE_30", MsgStatus.DELIVERED);
         backdate("MSG_DONE_30", 10);
 
-        assertEquals(0, reaper.revertStuckSending());
+        assertEquals(0, reaper.markStaleSendingAsUnknown());
         assertEquals(0, reaper.reapExpiredUnknown());
         assertEquals(MsgStatus.DELIVERED,
                 msgRecordMapper.selectByMessageId("MSG_DONE_30").getStatus());

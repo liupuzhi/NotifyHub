@@ -445,7 +445,7 @@ UPDATE msg_record
 
 2. **状态回写全部改为条件更新**。`markVendorAccepted` 带 `WHERE status = 15`，`markUnknown`/`markFailed` 带 `WHERE status IN (15, 10)`。避免与回执（可能已改成 `30`）互相覆盖。
 
-3. **新增 15 状态兜底**。抢占成功后进程崩溃会永久卡在 `15`，原 `UnknownStatusReaper` 扩展为 `StuckStatusReaper`，同时处理两种中间态：`15` 超过 60 秒退回 `10`，`45` 超过 120 秒转 `40`。
+3. **新增 15 状态兜底**。原 `UnknownStatusReaper` 扩展为 `StuckStatusReaper`，处理两种中间态。~~最初实现为 `15` 超过 60 秒退回 `10`、`45` 超过 120 秒转 `40`~~；2026-12-08 起 `15` 超时改为转 `45 结果未知` 并标记人工核对（见下方「15 卡死」），`45` 仍是超过 120 秒转 `40`。
 
 **验收**
 
@@ -471,9 +471,7 @@ UPDATE msg_record
 
 **已知限制**
 
-`15` 卡死退回 `10` 后，如果原消息已被 ACK（不在队列里），状态虽然恢复但不会自动重新投递，需要人工或后续补偿任务处理。这个窗口比方案描述中的「永久卡死」已经小得多，且状态不再撒谎（`10` 是诚实的「待发送」）。
-
-真正治本仍需供应商侧按 `messageId` 幂等去重，`mock-vendor` 目前不支持，无法本地验证。
+`15` 超时不再退回 `10`，而是转 `45 结果未知` 并标记 `manual_review=1`（2026-12-08 调整，见下方「15 卡死」）。因此不会因盲目重投造成重复短信，但确实没发出去的那部分需要等待回执或人工补发。真正治本仍需供应商侧按 `messageId` 幂等去重，`mock-vendor` 目前不支持，无法本地验证。
 
 ##### 补充：超时不可判定与 45 中间态（2026-12-05）
 
@@ -503,7 +501,7 @@ UPDATE msg_record
 - `MsgStatus.UNKNOWN = 45`；`MessageDispatchExecutor.isRetryable()` 仅把 `VENDOR_TIMEOUT` 判为不可重试
 - `ConsumerSendBridge` 统一消费侧失败处置，三个消费者不再重复该逻辑
 - `CallbackService` 用显式 `set` 更新（`updateById` 会忽略 null，无法清空超时遗留的 `fail_reason`），回执是终态权威来源
-- `UnknownStatusReaper` 定时扫尾：`45` 超过 `unknown-timeout-seconds`（默认 120s）仍无回执则转 `40`
+- `UnknownStatusReaper`（现为 `StuckStatusReaper`）定时扫尾：`45` 超过 `unknown-timeout-seconds`（默认 120s）仍无回执则转 `40`
 
 **端到端验证（真实 RocketMQ + MySQL + mock-vendor）**
 
@@ -554,6 +552,44 @@ UPDATE msg_record
 全量测试 79 个通过（新增 3 个）。
 
 **边界**：本方案只关闭入口「写库了但消息没进 MQ」的窗口。issues 2.3 的 `15 → 10` 回退后消息已被 ACK、不会自动重投的问题仍在，仍需单独的补偿重投任务。
+
+##### 重试耗尽：结构化失败码 + 人工介入标记（2026-12-08）
+
+**问题（对应 issues 2.2）**：消费端重试耗尽后 `markFailed(40)` 再 `return`，消息被 ACK，既没有告警也不会再投递，等同于静默失败；且 `fail_reason` 只有文本，无法按原因分类。
+
+**本次采取轻量方案（暂不做自动补偿）**：
+
+| 改动 | 说明 |
+| :--- | :--- |
+| `msg_record` 新增 `error_code`、`manual_review` | `error_code` 记录结构化失败码；`manual_review=1` 表示待人工处理 |
+| `MessageDispatchExecutor.markFailed(messageId, reason, errorCode)` | 落 `40` 时写入 `error_code` 并置 `manual_review=1` |
+| `ConsumerSendBridge` 耗尽分支 | 从异常取出 `BizException.code`（非业务异常用 5000），并输出 `[ALERT]` 日志 |
+
+**运维方式**：`SELECT * FROM msg_record WHERE manual_review = 1 ORDER BY update_time;` 即可捞出所有重试耗尽、待人工介入的消息。
+
+**验证**：全量测试通过；`ClaimIdempotencyTest` 新增用例在真实库上断言 `status=40`、`error_code=5001`、`manual_review=1`。
+
+**后续**：自动补偿（扫 `status=40 AND error_code IN (5001,5002)` 重新投回 MQ、退避 + 次数上限）留到需要时再做，届时可直接复用 `error_code` 分类。
+
+##### `15` 卡死：转结果未知 + 人工核对（2026-12-08）
+
+**问题（对应 issues 2.3）**：原 `StuckStatusReaper.revertStuckSending` 把超时的 `15` 退回 `10`，但只是让状态变诚实，并不会把消息重新投回 MQ；若原消息已被 ACK，记录就永久悬空。
+
+**为什么不能直接重投**：`15` 对应「已抢占、外发未回写」，既可能还没调用供应商，也可能已经发出，无法区分。盲目退回 `10` 再投递会有重复短信风险。而且旧行为是否恢复还取决于 broker 重投与 reaper 的时序，不确定。
+
+**方案（保守）**：
+
+| 改动 | 说明 |
+| :--- | :--- |
+| `StuckStatusReaper.markStaleSendingAsUnknown`（原 `revertStuckSending`） | `15` 超时后转 `45 结果未知`，置 `manual_review=1`，写 `fail_reason`，打 `[ALERT]`，不再退回 `10` |
+| `reapExpiredUnknown` | `45` 超过阈值仍无回执 → `40`，保留 `manual_review`（由 15 转来的仍为 `1`） |
+| `CallbackService` | 回执到达（30/40）时清空 `manual_review`，避免已确认的消息仍挂在待处理队列 |
+
+**行为**：`15` 崩溃后不再自动重发；有回执则由回执收敛为 `30/40`，无回执则落到 `40 + manual_review=1`，由运维按 `messageId` 向供应商核对后决定补发或关闭。
+
+**验证**：`StuckStatusReaperTest` 5 例、`CallbackControllerTest` 10 例通过，覆盖 `15→45+manual_review`、`45→40` 保留标记、回执清标记。
+
+**前提/后续**：若后续供应商支持按 `messageId` 幂等，可再升级为「`15` 超时退回 `10` 并自动重投」，届时重发是安全的。
 
 ##### 补充对照：V1 在连接池 50 下的表现（2026-12-05）
 

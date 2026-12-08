@@ -187,6 +187,19 @@ class ClaimIdempotencyTest {
     }
 
     @Test
+    void exhaustedFailureShouldPersistErrorCodeAndFlagManualReview() {
+        insertAccepted("MSG_IDEM_5", "BIZ_IDEM_5");
+
+        dispatchExecutor.markFailed("MSG_IDEM_5", "VENDOR_A返回异常状态: 500",
+                ErrorCode.VENDOR_REJECTED.getCode());
+
+        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_5");
+        assertEquals(MsgStatus.FAILED, record.getStatus());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), record.getErrorCode());
+        assertEquals(1, record.getManualReview());
+    }
+
+    @Test
     void missingRecordShouldNotBeClaimable() {
         assertFalse(dispatchExecutor.sendAndUpdate(task("MSG_NOT_EXIST")));
         assertEquals(0, vendorCalls.get());

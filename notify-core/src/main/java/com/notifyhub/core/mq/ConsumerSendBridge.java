@@ -1,5 +1,7 @@
 package com.notifyhub.core.mq;
 
+import com.notifyhub.core.common.BizException;
+import com.notifyhub.core.common.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -55,7 +57,14 @@ public class ConsumerSendBridge {
         log.warn("{}外发失败: messageId={}, reconsumeTimes={}, exhausted={}, error={}",
                 tag, messageId, reconsumeTimes, exhausted, ex.getMessage());
         if (exhausted) {
-            dispatchExecutor.markFailed(messageId, ex.getMessage());
+            int errorCode = ex instanceof BizException bizException
+                    ? bizException.getCode()
+                    : ErrorCode.SYSTEM_ERROR.getCode();
+            dispatchExecutor.markFailed(messageId, ex.getMessage(), errorCode);
+            log.error("[ALERT] 重试耗尽，已标记待人工处理: messageId={}, bizId={}, templateCode={}, "
+                            + "errorCode={}, reconsumeTimes={}, reason={}",
+                    messageId, task.getBizId(), task.getTemplateCode(),
+                    errorCode, reconsumeTimes, ex.getMessage());
             return;
         }
         throw ex;

@@ -60,6 +60,7 @@ public class CallbackService {
         var update = Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getId, existing.getId())
                 .set(MsgRecord::getStatus, delivered ? MsgStatus.DELIVERED : MsgStatus.FAILED)
+                .set(MsgRecord::getManualReview, 0)
                 .set(MsgRecord::getFailReason, delivered
                         ? null
                         : FailReasonHelper.normalize(req.getFailReason(), DEFAULT_DELIVERY_FAIL_REASON));
