@@ -168,7 +168,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 | :--- | :--- | :--- |
 | **同步消费替代异步线程池** | 消费线程丢进自建线程池后立即 ACK，崩溃会丢消息且不提升吞吐 | 删 `ThreadPoolConfig`，消费线程经 `ConsumerSendBridge` 同步执行 `sendAndUpdate`，回写后再 ACK；隔离改由独立消费组线程池承担 |
 | **超时拆码与 `45` 中间态** | 读超时代表「可能已送达」，当作失败重投会引发重复验证码 | `VendorClient` 拆 `VENDOR_REJECTED(5001)`、`VENDOR_UNREACHABLE(5002)`、`VENDOR_TIMEOUT(5003)`（仅 `ConnectException` 判未送达，其余保守判未知）；`5003` 不重试，落 `45 结果未知` 并 ACK，由回执推进为 `30 / 40` |
-| **消费幂等（`15` 状态抢占）** | RocketMQ 至少一次投递下重复消费会重复调用供应商 | 外发前条件更新 `10 → 15`（`MessageDispatchExecutor.tryClaim`），仅影响行数为 1 的赢家发短信；可重试失败释放回 `10`，超时不释放；回写均带状态条件防覆盖回执 |
+| **消费幂等（`15` 状态抢占）** | RocketMQ 至少一次投递下重复消费会重复调用供应商 | 外发前条件更新 `10 → 15`（`MessageDispatchExecutor.tryClaim`），仅影响行数为 1 的赢家发短信；可重试失败释放回 `10`，超时不释放；外发成功后回写 `20` 失败只告警并 ACK，不释放、不重投（由 Reaper 转 `45`、回执收敛）；回写均带状态条件防覆盖回执 |
 | **入口原子性（事务消息）** | 先插 `10` 再 `syncSend` 之间崩溃会留下「有流水无消息」的悬空记录 | `MqDispatchHandler` 改经 `TransactionalMessageSender` 发半消息；`MsgRecordTransactionListener` 用 `TransactionTemplate` 显式提交 `10` 后回报 `COMMIT`（重复 `bizId` / 失败回报 `ROLLBACK`），崩溃由 `checkLocalTransaction` 查库恢复 |
 | **高优重投收紧到 `1s`** | 默认 `delayLevelWhenNextConsume=0` 走 `10s / 30s`，验证码 40s+ 重试无意义 | `HighPrioritySmsConsumer` 设 `delayLevelWhenNextConsume=1`（延迟级别从 1 计数，级别 1 = `1s`）；低优与邮件保持 `0` 避免放大 broker 压力 |
 | **失败与悬空兜底** | 重试耗尽静默落 `40` 无告警；`15` 卡死退回 `10` 不会自动重投 | `msg_record` 增 `error_code`、`manual_review`；耗尽写错误码 + `manual_review=1` + `[ALERT]`；`StuckStatusReaper` 将超时 `15`（>60s）转 `45 + manual_review=1`，超时 `45`（>120s）转 `40`（保留标记）；`CallbackService` 回执到达时清空 `manual_review`（显式 `lambdaUpdate().set()`） |

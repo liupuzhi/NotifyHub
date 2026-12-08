@@ -90,6 +90,25 @@ class MessageDispatchExecutorTest {
     }
 
     @Test
+    void shouldNotRetryWhenWritebackFailsAfterVendorAccepted() {
+        // 第 1 次 update 为抢占，成功；之后回写抛数据库异常
+        when(msgRecordMapper.update(any(), any()))
+                .thenReturn(1)
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("db timeout"));
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenReturn(ChannelSendResult.of("VENDOR_A", "VA_1"));
+
+        // 短信已发出，回写失败不得抛出（抛出会被重投而重复发送）
+        boolean dispatched = dispatchExecutor.sendAndUpdate(task("MSG_1"));
+
+        assertTrue(dispatched);
+        verify(sender).send(any());
+        // 仅抢占 + 一次回写，没有 releaseClaim（否则状态退回 10，重投会再次外发）
+        verify(msgRecordMapper, org.mockito.Mockito.times(2)).update(any(), any());
+    }
+
+    @Test
     void shouldNotReleaseClaimWhenTimeoutUncertain() {
         when(msgRecordMapper.update(any(), any())).thenReturn(1);
         ChannelSender sender = mock(ChannelSender.class);

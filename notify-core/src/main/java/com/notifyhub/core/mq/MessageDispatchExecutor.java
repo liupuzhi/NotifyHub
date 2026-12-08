@@ -52,17 +52,26 @@ public class MessageDispatchExecutor {
             return false;
         }
 
+        ChannelSendResult result;
         try {
             ChannelSender sender = channelRouter.route(task.getChannelType());
-            ChannelSendResult result = sender.send(task);
-            markVendorAccepted(messageId, result);
-            return true;
+            result = sender.send(task);
         } catch (RuntimeException ex) {
             if (isRetryable(ex)) {
                 releaseClaim(messageId);
             }
             throw ex;
         }
+
+        // 供应商已受理，短信已发出：此后任何异常都不能再触发重投，否则会重复发送
+        try {
+            markVendorAccepted(messageId, result);
+        } catch (RuntimeException ex) {
+            log.error("[ALERT] 外发成功但回写失败，不再重投，状态保持 15 由兜底任务转结果未知: "
+                            + "messageId={}, vendorCode={}, vendorMsgId={}, error={}",
+                    messageId, result.vendorCode(), result.vendorMsgId(), ex.getMessage(), ex);
+        }
+        return true;
     }
 
     /**
