@@ -228,11 +228,26 @@
 
   **消费端隔离参数（替代原计划的自定义线程池）**
 
-  | 消费者 | Topic | `consumeThreadNumber` / `Max` | `maxReconsumeTimes` |
-  | :--- | :--- | :---: | :---: |
-  | `HighPrioritySmsConsumer` | `MSG_SMS_HIGH_TOPIC` | 8 / 32 | 3 |
-  | `LowPrioritySmsConsumer` | `MSG_SMS_LOW_TOPIC` | 4 / 16 | 3 |
-  | `EmailConsumer` | `MSG_EMAIL_TOPIC` | 2 / 8 | 3 |
+  | 消费者 | Topic | `consumeThreadNumber` / `Max` | `maxReconsumeTimes` | `delayLevelWhenNextConsume` |
+  | :--- | :--- | :---: | :---: | :---: |
+  | `HighPrioritySmsConsumer` | `MSG_SMS_HIGH_TOPIC` | 8 / 32 | 3 | 1（`1s`） |
+  | `LowPrioritySmsConsumer` | `MSG_SMS_LOW_TOPIC` | 4 / 16 | 3 | 0（broker 自动 `10s`/`30s`） |
+  | `EmailConsumer` | `MSG_EMAIL_TOPIC` | 2 / 8 | 3 | 0（broker 自动 `10s`/`30s`） |
+
+  ##### 设计决策：高优重投间隔收紧到 1s（2026-12-08）
+
+  **问题**：默认不设 `delayLevelWhenNextConsume`（值为 `0`）时，broker 的 `AbstractSendMessageProcessor.consumerSendMsgBack` 会按 `delayLevel = 3 + reconsumeTimes` 计算重投延迟。本地 broker 的 `messageDelayLevel = 1s 5s 10s 30s ...`，因此两次重投间隔分别为 **10s、30s**，一条持续失败的验证码要 40 秒以上才落 `40`。而验证码 5 分钟有效、用户看不到短信会直接点「重新发送」，40 秒的静默重试基本没有价值。
+
+  **方案**：`HighPrioritySmsConsumer` 的注解设 `delayLevelWhenNextConsume = 1`，重投等待固定为延迟级别 1。
+
+  **延迟级别索引基准（易错点）**：`ScheduleMessageService.parseDelayLevel()` 中 `int level = i + 1`，级别从 **1** 开始计数，所以级别 1 = 第一档 `1s`、级别 2 = `5s`。若误配为 `0`，会退回 broker 的 `3 + reconsumeTimes` 自动计算（即本次要消除的行为），而不是「0 秒」。
+
+  **生效范围与代价**：
+  - 注解值是**固定值**，无法按消息内容（如仅针对 `SMS_LOGIN_OTP`）动态设置，因此整个 `MSG_SMS_HIGH_TOPIC` 的消息都变快，包括交易通知。对交易通知而言快速重投同样是正向效果，可接受。
+  - 覆盖 `VENDOR_REJECTED` / `VENDOR_UNREACHABLE` 两类可重投失败；`VENDOR_TIMEOUT` 本就落 `45` 并 ACK，不进入重投链路，不受影响。
+  - `LowPrioritySmsConsumer` / `EmailConsumer` 保持 `0`。低优群发重投过快只会加剧 broker 压力，且无时效性诉求。
+
+  **未做的事（若后续要按业务类型区分）**：`msg_template` 目前只有 `priority`，验证码与交易通知都落在 `priority = 1`，缺少「业务类型」语义。要做到只对验证码调整策略，需要给模板加 `biz_type` 字段并透传到 `MessageDispatchTask`；且注解方式无法承载动态值，需改用 `RocketMQPushConsumerLifecycleListener` 在 `prepareStart()` 里覆盖默认 `MessageListenerConcurrently`，按 `reconsumeTimes` 自行设置 `context.setDelayLevelWhenNextConsume()`。
 
   ##### 设计修正：异步线程池 → 同步消费（2026-12-05）
 

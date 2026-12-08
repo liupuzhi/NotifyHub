@@ -16,6 +16,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>同步外发：方法正常返回才会 ACK，异常则交由 RocketMQ 重投。
  * 超时等「结果未知」情况直接 ACK 并落 45 状态，不重投以防重复发送。</p>
+ *
+ * <p>重投间隔固定为延迟级别 1（即 broker {@code messageDelayLevel} 的第 1 档 {@code 1s}）。
+ * 默认 {@code delayLevelWhenNextConsume = 0} 会让 broker 按 {@code 3 + reconsumeTimes}
+ * 计算间隔（10s、30s），对验证码这类时效性极强的消息太慢。</p>
  */
 @Slf4j
 @Component
@@ -26,7 +30,8 @@ import org.springframework.stereotype.Component;
         consumeMode = ConsumeMode.CONCURRENTLY,
         consumeThreadNumber = 8,
         consumeThreadMax = 32,
-        maxReconsumeTimes = 3)
+        maxReconsumeTimes = 3,
+        delayLevelWhenNextConsume = 1)
 public class HighPrioritySmsConsumer implements RocketMQListener<MessageExt> {
 
     /** 与注解 maxReconsumeTimes=3 对应：RocketMQ 共投递 3 次，reconsumeTimes 取值为 0/1/2 */
