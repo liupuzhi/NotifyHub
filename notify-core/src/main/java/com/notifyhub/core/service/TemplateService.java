@@ -6,13 +6,23 @@ import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.dto.TemplateCreateReq;
 import com.notifyhub.core.model.dto.TemplateUpdateReq;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.mq.MqTopics;
+import com.notifyhub.core.mq.TemplateRefreshEvent;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+
 /**
- * 消息模板管理服务。
+ * 消息模板管理服务（写库后同步刷新 Redis L2 并通过 RocketMQ 广播失效全集群 Caffeine L1）。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TemplateService {
@@ -20,9 +30,11 @@ public class TemplateService {
     private static final int DEFAULT_ENABLED_STATUS = 1;
 
     private final MsgTemplateMapper msgTemplateMapper;
+    private final TemplateCacheService templateCacheService;
+    private final RocketMQTemplate rocketMQTemplate;
 
     /**
-     * 新增消息模板。
+     * 新增消息模板，同步预热 Redis L2 并广播失效可能存在的空值防穿透缓存。
      */
     public MsgTemplate createTemplate(TemplateCreateReq req) {
         String templateCode = req.getTemplateCode().trim();
@@ -43,11 +55,13 @@ public class TemplateService {
         } catch (DuplicateKeyException ex) {
             throw new BizException(ErrorCode.TEMPLATE_ALREADY_EXISTS);
         }
-        return msgTemplateMapper.selectById(template.getId());
+        MsgTemplate created = msgTemplateMapper.selectById(template.getId());
+        syncCacheAndBroadcast(created);
+        return created;
     }
 
     /**
-     * 按模板编码修改或启停消息模板。
+     * 按模板编码修改或启停消息模板，更新 DB 与 Redis 后广播失效各节点本地 Caffeine 缓存。
      */
     public MsgTemplate updateTemplate(String templateCode, TemplateUpdateReq req) {
         if (req.getChannelType() == null
@@ -71,6 +85,40 @@ public class TemplateService {
                 .status(req.getStatus())
                 .build();
         msgTemplateMapper.updateById(toUpdate);
-        return msgTemplateMapper.selectById(existing.getId());
+        MsgTemplate updated = msgTemplateMapper.selectById(existing.getId());
+        syncCacheAndBroadcast(updated);
+        return updated;
+    }
+
+    private void syncCacheAndBroadcast(MsgTemplate template) {
+        if (template == null) {
+            return;
+        }
+        // 先更新 Redis L2 并失效本机 L1，再发广播，确保远端节点失效 L1 后回源 Redis 直接命中新版
+        templateCacheService.refreshAfterDbWrite(template);
+        sendRefreshBroadcast(template.getTemplateCode());
+    }
+
+    private void sendRefreshBroadcast(String templateCode) {
+        TemplateRefreshEvent event = TemplateRefreshEvent.builder()
+                .templateCode(templateCode)
+                .updatedAt(LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
+                .build();
+        try {
+            SendResult sendResult = rocketMQTemplate.syncSend(MqTopics.TEMPLATE_REFRESH, event);
+            if (sendResult != null && sendResult.getSendStatus() == SendStatus.SEND_OK) {
+                log.info("模板热更新广播投递成功: templateCode={}, msgId={}",
+                        templateCode, sendResult.getMsgId());
+                return;
+            }
+            String status = sendResult == null ? "null" : String.valueOf(sendResult.getSendStatus());
+            log.error("[ALERT] 模板热更新广播投递状态异常，远端节点将由本地缓存 TTL 过期后回源 Redis 收敛: "
+                            + "templateCode={}, sendStatus={}",
+                    templateCode, status);
+        } catch (RuntimeException ex) {
+            log.error("[ALERT] 模板热更新广播投递失败，远端节点将由本地缓存 TTL 过期后回源 Redis 收敛: "
+                            + "templateCode={}, error={}",
+                    templateCode, ex.getMessage(), ex);
+        }
     }
 }

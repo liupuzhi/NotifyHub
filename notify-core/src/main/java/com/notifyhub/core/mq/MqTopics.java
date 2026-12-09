@@ -17,6 +17,9 @@ public final class MqTopics {
     /** 群发任务撤回广播主题（BROADCASTING 模式通知所有节点秒级刷新本地 Caffeine 撤回集合） */
     public static final String TASK_CANCEL = "MSG_TASK_CANCEL_TOPIC";
 
+    /** 消息模板热更新广播主题（BROADCASTING 模式通知所有节点精准失效本地 Caffeine 模板缓存） */
+    public static final String TEMPLATE_REFRESH = "MSG_TEMPLATE_REFRESH_TOPIC";
+
     /** 群发批消息 Tag（在同一低优主题下区分单条消息与分片批消息） */
     public static final String TAG_BATCH = "BATCH";
 

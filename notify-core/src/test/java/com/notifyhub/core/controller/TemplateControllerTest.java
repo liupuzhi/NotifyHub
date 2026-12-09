@@ -1,19 +1,26 @@
 package com.notifyhub.core.controller;
 
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.RedisKeys;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.service.TemplateCacheService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -30,6 +37,18 @@ class TemplateControllerTest {
 
     @Autowired
     private MsgTemplateMapper msgTemplateMapper;
+
+    @Autowired
+    private TemplateCacheService templateCacheService;
+
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+
+    @BeforeEach
+    @AfterEach
+    void clearTemplateCaches() {
+        templateCacheService.evictAllLayers("SMS_LOGIN_OTP", "SMS_PROMO_TEST", "NOT_EXIST_CODE", "INVALID_TPL");
+    }
 
     @Test
     void shouldCreateTemplateWithDefaultStatus() throws Exception {
@@ -164,5 +183,41 @@ class TemplateControllerTest {
                         .content("{\"content\": \"   \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+    }
+
+    @Test
+    void shouldSyncRedisL2WithRandomTtlAndInvalidateLocalL1OnTemplateUpdate() throws Exception {
+        // 先预热 L1 与 L2
+        MsgTemplate before = templateCacheService.getByTemplateCode("SMS_LOGIN_OTP");
+        assertNotNull(before);
+        assertTrue(templateCacheService.isCachedLocally("SMS_LOGIN_OTP"));
+
+        String updateBody = """
+                {
+                  "content": "多级缓存热更新文案：${code}"
+                }
+                """;
+        mockMvc.perform(put("/api/v1/templates/SMS_LOGIN_OTP")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.content").value("多级缓存热更新文案：${code}"));
+
+        // 本机 L1 已被精准失效，Redis L2 已同步为新版并带有随机 TTL
+        assertFalse(templateCacheService.isCachedLocally("SMS_LOGIN_OTP"));
+        String redisKey = RedisKeys.templateCacheKey("SMS_LOGIN_OTP");
+        String redisJson = stringRedisTemplate.opsForValue().get(redisKey);
+        assertNotNull(redisJson);
+        assertTrue(redisJson.contains("多级缓存热更新文案：${code}"));
+        Long ttl = stringRedisTemplate.getExpire(redisKey);
+        assertNotNull(ttl);
+        assertTrue(ttl > 1700L && ttl <= 2100L, "Redis 随机 TTL 应在 (1700, 2100]，实际: " + ttl);
+
+        // 再次读取直接从 L2 回填新版至 L1
+        MsgTemplate after = templateCacheService.getByTemplateCode("SMS_LOGIN_OTP");
+        assertNotNull(after);
+        assertEquals("多级缓存热更新文案：${code}", after.getContent());
+        assertTrue(templateCacheService.isCachedLocally("SMS_LOGIN_OTP"));
     }
 }

@@ -255,7 +255,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 - [x] **`DELETE /api/v1/blacklist`**（新增 — 解封接收人）
   - **接口作用**：客服处理用户误退订，将指定手机号或邮箱从黑名单中移除，恢复其正常接收权限。
   - **核心逻辑**：Query 参数 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SREM`。
-- [ ] **改造 `PUT /api/v1/templates/{templateCode}`**（多级缓存同步与广播热更新）
+- [x] **改造 `PUT /api/v1/templates/{templateCode}`**（多级缓存同步与广播热更新）
   - **改造后新增作用**：后台修改或启停模板更新 DB 与 Redis 后，发送 `MSG_TEMPLATE_REFRESH_TOPIC` 广播消息通知所有 `notify-core` 节点秒级失效本地 Caffeine 旧模板，确保集群配置热更新一致性。
 
 #### 3.2 核心实现细节
@@ -266,14 +266,14 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 - [x] **大流量人群包流式分片与撤回状态校验**：
   - 实现 `BatchTaskService`：严格使用 `BufferedReader` 逐行流式解析（严禁 `Files.readAllLines` 或全量加载列表），按 `500` 条/批构建 `BatchDispatchMessage` 投递 MQ，保证堆内存占用恒定在几 MB 内。
   - 消费者侧在调用 `ChannelRouter` 发送前二次校验 `taskId` 取消状态（本地 Caffeine 取消缓存 + Redis `EXISTS notify:task:cancel:{taskId}`），确保队列积压分片秒级停发。
-- [ ] **模板多级缓存与广播热更新**：
+- [x] **模板多级缓存与广播热更新**：
   - 搭建 `TemplateCacheService`：`Caffeine (L1, maximumSize + expireAfterWrite) -> Redis (L2, 空值防穿透 + 随机 TTL) -> MySQL (L3)`，替换 `TemplateRenderHandler` 的模板读取方式。
   - 定义广播 Topic `MSG_TEMPLATE_REFRESH_TOPIC`，`TemplateRefreshConsumer` 设置 `messageModel = MessageModel.BROADCASTING`，收到更新事件后精准 `invalidate(templateCode)`，实现多实例毫秒级热更新。
 
 #### 3.3 验收与并发压测（必做）
 - [x] **流式分片防 OOM 测试**：以 `-Xmx128m` 启动 `notify-core`，生成一份 `20 万` 行的人群包 CSV 文件调用 `POST /api/v1/tasks/batch-send`，观察控制台 GC 日志/JConsole 堆内存曲线及 MQ 投递消息数（预期全程无 `OutOfMemoryError`，堆内存保持平稳，MQ 共生成 `400` 条批消息）。
 - [x] **群发任务秒级撤回测试**：发起 `10 万` 人群包群发任务，在消费到约 `30%` 时调用 `POST /api/v1/tasks/{taskId}/cancel`，统计从调用撤回接口到 `mock-vendor` 完全不再收到该任务新请求的耗时（预期在 `1` 秒内彻底停发，剩余分片直接 ACK 拦截）。
-- [ ] **双实例模板多级缓存热更新测试**：本地同时启动两个 `notify-core` 实例（`8080` 与 `8082` 端口），分别请求预热双方 Caffeine 缓存；调 `8080` 的 `PUT /api/v1/templates/SMS_LOGIN_OTP` 修改文案后，立刻调 `8082` 发送消息，查单确认渲染内容已毫秒级切换为新版；高频压测期间观察 MySQL `Com_select`，确认 `msg_template` 读穿透接近于零。
+- [x] **双实例模板多级缓存热更新测试**：本地同时启动两个 `notify-core` 实例（`8080` 与 `8082` 端口），分别请求预热双方 Caffeine 缓存；调 `8080` 的 `PUT /api/v1/templates/SMS_LOGIN_OTP` 修改文案后，立刻调 `8082` 发送消息，查单确认渲染内容已毫秒级切换为新版；高频压测期间观察 MySQL `Com_select`，确认 `msg_template` 读穿透接近于零。
 
 ---
 

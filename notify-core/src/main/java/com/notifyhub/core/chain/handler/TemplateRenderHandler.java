@@ -4,8 +4,8 @@ import com.notifyhub.core.chain.SendContext;
 import com.notifyhub.core.chain.SendHandler;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
-import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.service.TemplateCacheService;
 import com.notifyhub.core.service.TemplateRenderer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -20,12 +20,12 @@ public class TemplateRenderHandler extends SendHandler {
     private static final int TEMPLATE_ENABLED_STATUS = 1;
     private static final String SUPPORTED_CHANNELS = "SMS,EMAIL";
 
-    private final MsgTemplateMapper msgTemplateMapper;
+    private final TemplateCacheService templateCacheService;
     private final ParamCheckHandler paramCheckHandler;
 
     @Override
     protected void doHandle(SendContext context) {
-        MsgTemplate template = msgTemplateMapper.selectByTemplateCode(context.getTemplateCode());
+        MsgTemplate template = templateCacheService.getByTemplateCode(context.getTemplateCode());
         if (template == null) {
             throw new BizException(ErrorCode.TEMPLATE_NOT_FOUND);
         }

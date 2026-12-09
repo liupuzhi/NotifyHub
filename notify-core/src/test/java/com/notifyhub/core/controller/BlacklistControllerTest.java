@@ -8,6 +8,7 @@ import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.service.TemplateCacheService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,9 @@ class BlacklistControllerTest {
     @Autowired
     private MsgRecordMapper msgRecordMapper;
 
+    @Autowired
+    private TemplateCacheService templateCacheService;
+
     @BeforeEach
     void setUp() {
         cleanup();
@@ -84,6 +88,7 @@ class BlacklistControllerTest {
         stringRedisTemplate.opsForSet().remove(RedisKeys.blacklistKey("EMAIL"), TEST_EMAIL);
         msgTemplateMapper.delete(Wrappers.<MsgTemplate>lambdaQuery()
                 .in(MsgTemplate::getTemplateCode, TEST_LOW_SMS_TPL, TEST_LOW_EMAIL_TPL));
+        templateCacheService.evictAllLayers(TEST_LOW_SMS_TPL, TEST_LOW_EMAIL_TPL, "SMS_LOGIN_OTP");
         msgRecordMapper.delete(Wrappers.<MsgRecord>lambdaQuery()
                 .likeRight(MsgRecord::getBizId, BIZ_PREFIX));
     }

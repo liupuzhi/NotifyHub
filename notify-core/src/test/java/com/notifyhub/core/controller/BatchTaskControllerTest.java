@@ -10,6 +10,7 @@ import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.RedisKeys;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.service.TemplateCacheService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,9 @@ class BatchTaskControllerTest {
     @Autowired
     private TaskCancelChecker taskCancelChecker;
 
+    @Autowired
+    private TemplateCacheService templateCacheService;
+
     private final List<String> createdTaskIds = new ArrayList<>();
 
     @BeforeEach
@@ -107,6 +111,8 @@ class BatchTaskControllerTest {
     private void cleanup() {
         msgTemplateMapper.delete(Wrappers.<MsgTemplate>lambdaQuery()
                 .in(MsgTemplate::getTemplateCode, TEST_TPL_CODE, TEST_DISABLED_TPL, TEST_EMAIL_TPL));
+        templateCacheService.evictAllLayers(
+                TEST_TPL_CODE, TEST_DISABLED_TPL, TEST_EMAIL_TPL, "NOT_EXIST_BATCH_TPL");
         stringRedisTemplate.opsForSet().remove(RedisKeys.blacklistKey("SMS"), TEST_BLACKLISTED_MOBILE);
         for (String taskId : createdTaskIds) {
             stringRedisTemplate.delete(RedisKeys.taskStatusKey(taskId));

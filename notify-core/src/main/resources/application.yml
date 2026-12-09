@@ -46,6 +46,13 @@ notify:
     words-location: classpath:sensitive-words.txt
   blacklist:
     skip-high-priority: true
+  template-cache:
+    local-max-size: 1000
+    local-ttl-seconds: 300
+    local-null-ttl-seconds: 30
+    redis-base-ttl-seconds: 1800
+    redis-ttl-jitter-seconds: 300
+    redis-null-ttl-seconds: 60
   mq:
     consumers-enabled: true
   status:

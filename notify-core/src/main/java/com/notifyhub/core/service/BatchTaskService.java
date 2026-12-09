@@ -10,7 +10,6 @@ import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.config.BatchTaskExecutorConfig;
 import com.notifyhub.core.config.BatchTaskProperties;
-import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.dto.BatchTaskSubmitResp;
 import com.notifyhub.core.model.entity.MsgTemplate;
@@ -68,7 +67,7 @@ public class BatchTaskService {
     private static final String TASK_ID_PREFIX = "TASK_";
     private static final String MESSAGE_ID_PREFIX = "MSG_";
 
-    private final MsgTemplateMapper msgTemplateMapper;
+    private final TemplateCacheService templateCacheService;
     private final SensitiveWordFilter sensitiveWordFilter;
     private final SmsBillingCalculator smsBillingCalculator;
     private final BlacklistChecker blacklistChecker;
@@ -79,7 +78,7 @@ public class BatchTaskService {
     private final ThreadPoolTaskExecutor batchTaskExecutor;
 
     public BatchTaskService(
-            MsgTemplateMapper msgTemplateMapper,
+            TemplateCacheService templateCacheService,
             SensitiveWordFilter sensitiveWordFilter,
             SmsBillingCalculator smsBillingCalculator,
             BlacklistChecker blacklistChecker,
@@ -88,7 +87,7 @@ public class BatchTaskService {
             RocketMQTemplate rocketMQTemplate,
             BatchTaskProperties properties,
             @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
-        this.msgTemplateMapper = msgTemplateMapper;
+        this.templateCacheService = templateCacheService;
         this.sensitiveWordFilter = sensitiveWordFilter;
         this.smsBillingCalculator = smsBillingCalculator;
         this.blacklistChecker = blacklistChecker;
@@ -112,7 +111,7 @@ public class BatchTaskService {
             throw new BizException(ErrorCode.BAD_REQUEST, "人群包文件不能为空");
         }
 
-        MsgTemplate template = msgTemplateMapper.selectByTemplateCode(normalizedTemplateCode);
+        MsgTemplate template = templateCacheService.getByTemplateCode(normalizedTemplateCode);
         if (template == null) {
             throw new BizException(ErrorCode.TEMPLATE_NOT_FOUND);
         }

@@ -9,6 +9,9 @@ import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.mq.MqTopics;
+import com.notifyhub.core.service.TemplateCacheService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -51,6 +54,22 @@ class MessageControllerTest {
 
     @Autowired
     private MsgRecordMapper msgRecordMapper;
+
+    @Autowired
+    private TemplateCacheService templateCacheService;
+
+    @BeforeEach
+    @AfterEach
+    void clearTemplateCaches() {
+        templateCacheService.evictAllLayers(
+                "SMS_LOGIN_OTP",
+                "SMS_MARKETING_LOW",
+                "EMAIL_PROMO",
+                "NOT_EXIST_TPL",
+                "SMS_DISABLED_TEST",
+                "SMS_SENSITIVE_TEST",
+                "SMS_LONG_TEST");
+    }
 
     @Test
     void shouldAcceptMessageAndDispatchToHighPriorityTopic() throws Exception {

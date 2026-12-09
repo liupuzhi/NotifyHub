@@ -7,7 +7,6 @@ import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.config.BatchTaskProperties;
-import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.mq.BatchDispatchMessage;
@@ -54,7 +53,7 @@ import static org.mockito.Mockito.when;
 
 class BatchTaskServiceTest {
 
-    private MsgTemplateMapper msgTemplateMapper;
+    private TemplateCacheService templateCacheService;
     private SensitiveWordFilter sensitiveWordFilter;
     private SmsBillingCalculator smsBillingCalculator;
     private BlacklistChecker blacklistChecker;
@@ -67,7 +66,7 @@ class BatchTaskServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        msgTemplateMapper = mock(MsgTemplateMapper.class);
+        templateCacheService = mock(TemplateCacheService.class);
         sensitiveWordFilter = new SensitiveWordFilter(new ClassPathResource("sensitive-words.txt"));
         var loadMethod = SensitiveWordFilter.class.getDeclaredMethod("loadWords");
         loadMethod.setAccessible(true);
@@ -90,7 +89,7 @@ class BatchTaskServiceTest {
         when(taskCancelChecker.isCancelled(anyString())).thenReturn(false);
 
         batchTaskService = new BatchTaskService(
-                msgTemplateMapper,
+                templateCacheService,
                 sensitiveWordFilter,
                 smsBillingCalculator,
                 blacklistChecker,
@@ -231,18 +230,18 @@ class BatchTaskServiceTest {
                 () -> batchTaskService.submitBatchSend(emptyFile, "SMS_PROMO_TEST"));
         assertEquals(ErrorCode.BAD_REQUEST.getCode(), emptyEx.getCode());
 
-        when(msgTemplateMapper.selectByTemplateCode("MISSING")).thenReturn(null);
+        when(templateCacheService.getByTemplateCode("MISSING")).thenReturn(null);
         BizException missingEx = assertThrows(BizException.class,
                 () -> batchTaskService.submitBatchSend(validFile, "MISSING"));
         assertEquals(ErrorCode.TEMPLATE_NOT_FOUND.getCode(), missingEx.getCode());
 
-        when(msgTemplateMapper.selectByTemplateCode("DISABLED")).thenReturn(MsgTemplate.builder()
+        when(templateCacheService.getByTemplateCode("DISABLED")).thenReturn(MsgTemplate.builder()
                 .templateCode("DISABLED").channelType("SMS").priority(2).content("hi").status(0).build());
         BizException disabledEx = assertThrows(BizException.class,
                 () -> batchTaskService.submitBatchSend(validFile, "DISABLED"));
         assertEquals(ErrorCode.TEMPLATE_DISABLED.getCode(), disabledEx.getCode());
 
-        when(msgTemplateMapper.selectByTemplateCode("EMAIL_TPL")).thenReturn(MsgTemplate.builder()
+        when(templateCacheService.getByTemplateCode("EMAIL_TPL")).thenReturn(MsgTemplate.builder()
                 .templateCode("EMAIL_TPL").channelType("EMAIL").priority(2).content("hi").status(1).build());
         BizException emailEx = assertThrows(BizException.class,
                 () -> batchTaskService.submitBatchSend(validFile, "EMAIL_TPL"));
@@ -251,7 +250,7 @@ class BatchTaskServiceTest {
 
     @Test
     void shouldFailFastAndMarkFailedWhenExecutorRejectsTask() {
-        when(msgTemplateMapper.selectByTemplateCode("SMS_PROMO_TEST")).thenReturn(promoTemplate());
+        when(templateCacheService.getByTemplateCode("SMS_PROMO_TEST")).thenReturn(promoTemplate());
         doThrow(new RejectedExecutionException("queue full")).when(batchTaskExecutor).execute(any(Runnable.class));
 
         MockMultipartFile validFile = new MockMultipartFile(

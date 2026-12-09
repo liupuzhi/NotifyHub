@@ -8,6 +8,7 @@ public final class RedisKeys {
     private static final String BLACKLIST_PREFIX = "notify:blacklist:";
     private static final String TASK_STATUS_PREFIX = "notify:task:status:";
     private static final String TASK_CANCEL_PREFIX = "notify:task:cancel:";
+    private static final String TEMPLATE_CACHE_PREFIX = "notify:template:";
 
     private RedisKeys() {
     }
@@ -25,5 +26,10 @@ public final class RedisKeys {
     /** 群发任务撤回标志 String，例如 notify:task:cancel:TASK_xxx */
     public static String taskCancelKey(String taskId) {
         return TASK_CANCEL_PREFIX + taskId;
+    }
+
+    /** 消息模板二级缓存 String（JSON 或空值占位符），例如 notify:template:SMS_LOGIN_OTP */
+    public static String templateCacheKey(String templateCode) {
+        return TEMPLATE_CACHE_PREFIX + templateCode;
     }
 }
