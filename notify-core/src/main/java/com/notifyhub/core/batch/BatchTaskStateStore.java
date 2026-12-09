@@ -84,6 +84,29 @@ public class BatchTaskStateStore {
     }
 
     /**
+     * 判断任务状态键是否存在于 Redis。
+     */
+    public boolean exists(String taskId) {
+        return Boolean.TRUE.equals(stringRedisTemplate.hasKey(RedisKeys.taskStatusKey(taskId)));
+    }
+
+    /**
+     * 仅将已有任务的状态字段置为 {@link BatchTaskStatus#CANCELLED}（保留原有统计计数），
+     * 供撤回接口在生产者已完成投递或位于其他节点时同步更新任务状态。
+     */
+    public void markCancelledStatus(String taskId) {
+        String key = RedisKeys.taskStatusKey(taskId);
+        if (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(key))) {
+            return;
+        }
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put(FIELD_STATUS, BatchTaskStatus.CANCELLED.name());
+        fields.put(FIELD_UPDATE_TIME, nowString());
+        stringRedisTemplate.opsForHash().putAll(key, fields);
+        stringRedisTemplate.expire(key, ttl());
+    }
+
+    /**
      * 标记任务执行失败。
      */
     public void markFailed(String taskId, BatchTaskStats stats, String failReason) {

@@ -246,7 +246,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 - [x] **`POST /api/v1/tasks/batch-send`**（新增 — 大流量人群包流式分片群发接口）
   - **接口作用**：接收运营上传的人群包文件（CSV/TXT，包含十万至百万级接收人及变量），以极低内存占用流式分批投递低优群发任务，防止大文件一次性读入内存引发 OOM。
   - **核心逻辑**：接收 `MultipartFile`、`templateCode`，生成唯一 `taskId` 并在 Redis 初始化任务状态（`RUNNING`）后立即返回 `taskId`；后台线程通过 `BufferedReader` 逐行流式读取，过滤黑名单及基础非法行后，每攒满 `500` 条封装为一个批消息（携带 `taskId` 与本批明细）投递至 `MSG_SMS_LOW_TOPIC`；读取循环内同步检查撤回标记，若任务已取消则立即中止读取并停止后续分片入队。
-- [ ] **`POST /api/v1/tasks/{taskId}/cancel`**（新增 — 群发任务秒级撤回接口）
+- [x] **`POST /api/v1/tasks/{taskId}/cancel`**（新增 — 群发任务秒级撤回接口）
   - **接口作用**：发现群发文案、价格或人群圈选出错时，一键叫停队列中尚未消费外发的批次，实现秒级止损。
   - **核心逻辑**：在 Redis 写入撤回标志（`SET notify:task:cancel:{taskId} 1 EX 86400`），并向 `MSG_TASK_CANCEL_TOPIC` 发送 `BROADCASTING` 广播使各节点本地 Caffeine 撤回集合同步刷新；`LowPrioritySmsConsumer` 在拆分批次并每次真正调用外部供应商前**二次校验任务状态**，命中取消标记则立即中断该批次、记录取消拦截流水（`status = 40`）并直接 ACK 丢弃。
 - [ ] **`POST /api/v1/blacklist`**（新增 — 拉黑接收人）
@@ -259,11 +259,11 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
   - **改造后新增作用**：后台修改或启停模板更新 DB 与 Redis 后，发送 `MSG_TEMPLATE_REFRESH_TOPIC` 广播消息通知所有 `notify-core` 节点秒级失效本地 Caffeine 旧模板，确保集群配置热更新一致性。
 
 #### 3.2 核心实现细节
-- [ ] 引入 `spring-boot-starter-data-redis` 与 `com.github.ben-manes.caffeine:caffeine`。
+- [x] 引入 `spring-boot-starter-data-redis` 与 `com.github.ben-manes.caffeine:caffeine`。
 - [ ] **补全责任链 `BlacklistHandler` 与轻量 `SETNX` 防重**：
   - 查询 `SISMEMBER notify:blacklist:{channelType} {receiver}`；低优消息命中直接拦截并记录 `status = 40`，高优验证码配置允许跳过。
   - 对单条发送请求通过 Redis 基础 `setIfAbsent("notify:idem:" + bizId, "1", Duration.ofHours(24))` 在入队前挡住并发重复 `bizId`（避免打穿 MySQL 触发 `DuplicateKeyException`）。
-- [ ] **大流量人群包流式分片与撤回状态校验**：
+- [x] **大流量人群包流式分片与撤回状态校验**：
   - 实现 `BatchTaskService`：严格使用 `BufferedReader` 逐行流式解析（严禁 `Files.readAllLines` 或全量加载列表），按 `500` 条/批构建 `BatchDispatchMessage` 投递 MQ，保证堆内存占用恒定在几 MB 内。
   - 消费者侧在调用 `ChannelRouter` 发送前二次校验 `taskId` 取消状态（本地 Caffeine 取消缓存 + Redis `EXISTS notify:task:cancel:{taskId}`），确保队列积压分片秒级停发。
 - [ ] **模板多级缓存与广播热更新**：
@@ -272,7 +272,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 
 #### 3.3 验收与并发压测（必做）
 - [x] **流式分片防 OOM 测试**：以 `-Xmx128m` 启动 `notify-core`，生成一份 `20 万` 行的人群包 CSV 文件调用 `POST /api/v1/tasks/batch-send`，观察控制台 GC 日志/JConsole 堆内存曲线及 MQ 投递消息数（预期全程无 `OutOfMemoryError`，堆内存保持平稳，MQ 共生成 `400` 条批消息）。
-- [ ] **群发任务秒级撤回测试**：发起 `10 万` 人群包群发任务，在消费到约 `30%` 时调用 `POST /api/v1/tasks/{taskId}/cancel`，统计从调用撤回接口到 `mock-vendor` 完全不再收到该任务新请求的耗时（预期在 `1` 秒内彻底停发，剩余分片直接 ACK 拦截）。
+- [x] **群发任务秒级撤回测试**：发起 `10 万` 人群包群发任务，在消费到约 `30%` 时调用 `POST /api/v1/tasks/{taskId}/cancel`，统计从调用撤回接口到 `mock-vendor` 完全不再收到该任务新请求的耗时（预期在 `1` 秒内彻底停发，剩余分片直接 ACK 拦截）。
 - [ ] **双实例模板多级缓存热更新测试**：本地同时启动两个 `notify-core` 实例（`8080` 与 `8082` 端口），分别请求预热双方 Caffeine 缓存；调 `8080` 的 `PUT /api/v1/templates/SMS_LOGIN_OTP` 修改文案后，立刻调 `8082` 发送消息，查单确认渲染内容已毫秒级切换为新版；高频压测期间观察 MySQL `Com_select`，确认 `msg_template` 读穿透接近于零。
 
 ---

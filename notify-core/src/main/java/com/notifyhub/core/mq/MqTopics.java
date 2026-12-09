@@ -14,6 +14,9 @@ public final class MqTopics {
     /** 邮件渠道 */
     public static final String EMAIL = "MSG_EMAIL_TOPIC";
 
+    /** 群发任务撤回广播主题（BROADCASTING 模式通知所有节点秒级刷新本地 Caffeine 撤回集合） */
+    public static final String TASK_CANCEL = "MSG_TASK_CANCEL_TOPIC";
+
     /** 群发批消息 Tag（在同一低优主题下区分单条消息与分片批消息） */
     public static final String TAG_BATCH = "BATCH";
 

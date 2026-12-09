@@ -27,4 +27,14 @@ public class BatchTaskProperties {
 
     /** 流式读取时每隔多少行轮询一次撤回标记 */
     private int cancelCheckIntervalLines = 100;
+
+    /** 本地 Caffeine 撤回集合最大容量 */
+    private long cancelCacheMaxSize = 10_000L;
+
+    /**
+     * 本地 Caffeine 非撤回态短缓存时长（毫秒），0 表示每次未命中撤回集都直查 Redis。
+     * 正常消费期间可将高频 Redis EXISTS 降为每节点每秒数次；触发撤回时由广播毫秒级失效，
+     * 广播异常时最多延迟本时长后自动回源 Redis 收敛。
+     */
+    private long cancelNegativeCacheTtlMs = 500L;
 }

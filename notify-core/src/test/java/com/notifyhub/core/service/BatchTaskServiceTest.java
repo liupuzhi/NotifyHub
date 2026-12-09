@@ -2,14 +2,17 @@ package com.notifyhub.core.service;
 
 import com.notifyhub.core.batch.BatchTaskStateStore;
 import com.notifyhub.core.batch.BatchTaskStats;
+import com.notifyhub.core.batch.BatchTaskStatus;
 import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.config.BatchTaskProperties;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
+import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.mq.BatchDispatchMessage;
 import com.notifyhub.core.mq.MqTopics;
+import com.notifyhub.core.mq.TaskCancelEvent;
 import com.notifyhub.core.risk.BlacklistChecker;
 import com.notifyhub.core.risk.SensitiveWordFilter;
 import com.notifyhub.core.risk.SmsBillingCalculator;
@@ -36,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -257,5 +262,83 @@ class BatchTaskServiceTest {
         assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), ex.getCode());
         verify(batchTaskStateStore).markFailed(anyString(), any(BatchTaskStats.class), anyString());
         assertTrue(ex.getMessage().contains("繁忙"));
+    }
+
+    @Test
+    void shouldCancelTaskPersistFlagUpdateStateAndBroadcast() {
+        String taskId = "TASK_CANCEL_OK";
+        when(batchTaskStateStore.exists(taskId)).thenReturn(true);
+        when(taskCancelChecker.markCancelled(taskId)).thenReturn(true);
+
+        BatchTaskCancelResp resp = batchTaskService.cancelTask(" " + taskId + " ");
+
+        assertEquals(taskId, resp.getTaskId());
+        assertEquals(BatchTaskStatus.CANCELLED.name(), resp.getStatus());
+        assertNotNull(resp.getCancelledAt());
+        assertFalse(resp.isAlreadyCancelled());
+        assertTrue(resp.isBroadcastSent());
+
+        verify(taskCancelChecker).markCancelled(taskId);
+        verify(batchTaskStateStore).markCancelledStatus(taskId);
+        ArgumentCaptor<TaskCancelEvent> eventCaptor = ArgumentCaptor.forClass(TaskCancelEvent.class);
+        verify(rocketMQTemplate).syncSend(eq(MqTopics.TASK_CANCEL), eventCaptor.capture());
+        assertEquals(taskId, eventCaptor.getValue().getTaskId());
+        assertEquals(resp.getCancelledAt(), eventCaptor.getValue().getCancelledAt());
+    }
+
+    @Test
+    void shouldBeIdempotentOnRepeatedCancelAndStillRebroadcast() {
+        String taskId = "TASK_CANCEL_REPEAT";
+        when(batchTaskStateStore.exists(taskId)).thenReturn(false);
+        when(taskCancelChecker.hasCancelFlag(taskId)).thenReturn(true);
+        when(taskCancelChecker.markCancelled(taskId)).thenReturn(false);
+
+        BatchTaskCancelResp resp = batchTaskService.cancelTask(taskId);
+
+        assertEquals(BatchTaskStatus.CANCELLED.name(), resp.getStatus());
+        assertTrue(resp.isAlreadyCancelled());
+        assertTrue(resp.isBroadcastSent());
+        verify(rocketMQTemplate).syncSend(eq(MqTopics.TASK_CANCEL), any(TaskCancelEvent.class));
+    }
+
+    @Test
+    void shouldDegradeGracefullyWhenCancelBroadcastFails() {
+        String taskId = "TASK_BROADCAST_FAIL";
+        when(batchTaskStateStore.exists(taskId)).thenReturn(true);
+        when(taskCancelChecker.markCancelled(taskId)).thenReturn(true);
+        when(rocketMQTemplate.syncSend(eq(MqTopics.TASK_CANCEL), any(Object.class)))
+                .thenThrow(new RuntimeException("broker down"));
+
+        BatchTaskCancelResp resp = batchTaskService.cancelTask(taskId);
+
+        assertEquals(taskId, resp.getTaskId());
+        assertEquals(BatchTaskStatus.CANCELLED.name(), resp.getStatus());
+        assertFalse(resp.isAlreadyCancelled());
+        assertFalse(resp.isBroadcastSent());
+        verify(batchTaskStateStore).markCancelledStatus(taskId);
+    }
+
+    @Test
+    void shouldRejectCancelForBlankOrNonExistentTask() {
+        BizException blankEx = assertThrows(BizException.class, () -> batchTaskService.cancelTask("  "));
+        assertEquals(ErrorCode.BAD_REQUEST.getCode(), blankEx.getCode());
+
+        when(batchTaskStateStore.exists("TASK_MISSING")).thenReturn(false);
+        when(taskCancelChecker.hasCancelFlag("TASK_MISSING")).thenReturn(false);
+        BizException missingEx = assertThrows(BizException.class, () -> batchTaskService.cancelTask("TASK_MISSING"));
+        assertEquals(ErrorCode.TASK_NOT_FOUND.getCode(), missingEx.getCode());
+        verify(taskCancelChecker, never()).markCancelled(anyString());
+        verify(rocketMQTemplate, never()).syncSend(eq(MqTopics.TASK_CANCEL), any(Object.class));
+    }
+
+    @Test
+    void shouldFailWhenPersistingCancelFlagToRedisThrows() {
+        String taskId = "TASK_REDIS_ERR";
+        when(batchTaskStateStore.exists(taskId)).thenReturn(true);
+        when(taskCancelChecker.markCancelled(taskId)).thenThrow(new RuntimeException("redis timeout"));
+
+        BizException ex = assertThrows(BizException.class, () -> batchTaskService.cancelTask(taskId));
+        assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), ex.getCode());
+        verify(rocketMQTemplate, never()).syncSend(eq(MqTopics.TASK_CANCEL), any(Object.class));
     }
 }

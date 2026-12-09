@@ -11,11 +11,13 @@ import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.config.BatchTaskExecutorConfig;
 import com.notifyhub.core.config.BatchTaskProperties;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
+import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.dto.BatchTaskSubmitResp;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.mq.BatchDispatchItem;
 import com.notifyhub.core.mq.BatchDispatchMessage;
 import com.notifyhub.core.mq.MqTopics;
+import com.notifyhub.core.mq.TaskCancelEvent;
 import com.notifyhub.core.risk.BlacklistChecker;
 import com.notifyhub.core.risk.SensitiveWordFilter;
 import com.notifyhub.core.risk.SmsBillingCalculator;
@@ -36,6 +38,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -148,6 +152,52 @@ public class BatchTaskService {
     }
 
     /**
+     * 秒级撤回群发任务：写入 Redis 撤回标记（{@code SET notify:task:cancel:{taskId} 1 EX 86400}）、
+     * 立即刷新本节点 Caffeine 撤回集合、同步更新任务状态并向 {@link MqTopics#TASK_CANCEL} 发送广播。
+     *
+     * <p>支持幂等重复调用：重复撤回会刷新撤回标记 TTL 并重新广播，确保网络抖动场景下可二次补发止损。</p>
+     */
+    public BatchTaskCancelResp cancelTask(String taskId) {
+        String normalizedTaskId = StringUtils.hasText(taskId) ? taskId.trim() : null;
+        if (normalizedTaskId == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "taskId不能为空");
+        }
+
+        boolean taskExists = batchTaskStateStore.exists(normalizedTaskId)
+                || taskCancelChecker.hasCancelFlag(normalizedTaskId);
+        if (!taskExists) {
+            throw new BizException(ErrorCode.TASK_NOT_FOUND);
+        }
+
+        boolean firstCancel;
+        try {
+            firstCancel = taskCancelChecker.markCancelled(normalizedTaskId);
+        } catch (RuntimeException ex) {
+            log.error("写入群发任务撤回标记失败: taskId={}", normalizedTaskId, ex);
+            throw new BizException(ErrorCode.SYSTEM_ERROR, "写入群发任务撤回标记失败");
+        }
+
+        safeMarkCancelledStatus(normalizedTaskId);
+
+        String cancelledAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        TaskCancelEvent event = TaskCancelEvent.builder()
+                .taskId(normalizedTaskId)
+                .cancelledAt(cancelledAt)
+                .build();
+        boolean broadcastSent = sendCancelBroadcast(event);
+
+        log.info("群发任务撤回指令已生效: taskId={}, alreadyCancelled={}, broadcastSent={}",
+                normalizedTaskId, !firstCancel, broadcastSent);
+        return BatchTaskCancelResp.builder()
+                .taskId(normalizedTaskId)
+                .status(BatchTaskStatus.CANCELLED.name())
+                .cancelledAt(cancelledAt)
+                .alreadyCancelled(!firstCancel)
+                .broadcastSent(broadcastSent)
+                .build();
+    }
+
+    /**
      * 后台流式逐行读取临时文件、过滤非法行与黑名单、按 chunkSize 封装批消息投递 MQ。
      *
      * <p>包级可见便于单测同步验证完整分片、过滤与撤回逻辑。</p>
@@ -252,6 +302,10 @@ public class BatchTaskService {
                     dispatchBatch(taskId, batchNo, template, readyBatch, stats);
                     readyBatch = new ArrayList<>(0);
                 }
+            }
+
+            if (!cancelled && taskCancelChecker.isCancelled(taskId)) {
+                cancelled = true;
             }
 
             if (cancelled) {
@@ -375,6 +429,36 @@ public class BatchTaskService {
             deleteQuietly(tempFile);
             log.error("暂存人群包上传文件失败: taskId={}", taskId, ex);
             throw new BizException(ErrorCode.SYSTEM_ERROR, "暂存人群包文件失败");
+        }
+    }
+
+    private boolean sendCancelBroadcast(TaskCancelEvent event) {
+        try {
+            SendResult sendResult = rocketMQTemplate.syncSend(MqTopics.TASK_CANCEL, event);
+            if (sendResult != null && sendResult.getSendStatus() == SendStatus.SEND_OK) {
+                log.info("群发任务撤回广播投递成功: taskId={}, msgId={}",
+                        event.getTaskId(), sendResult.getMsgId());
+                return true;
+            }
+            String status = sendResult == null ? "null" : String.valueOf(sendResult.getSendStatus());
+            log.error("[ALERT] 群发任务撤回广播投递状态异常，已落盘 Redis 撤回标记将由消费端短缓存过期后兜底收敛: "
+                            + "taskId={}, sendStatus={}",
+                    event.getTaskId(), status);
+            return false;
+        } catch (RuntimeException ex) {
+            log.error("[ALERT] 群发任务撤回广播投递失败，已落盘 Redis 撤回标记将由消费端短缓存过期后兜底收敛: "
+                            + "taskId={}, error={}",
+                    event.getTaskId(), ex.getMessage(), ex);
+            return false;
+        }
+    }
+
+    private void safeMarkCancelledStatus(String taskId) {
+        try {
+            batchTaskStateStore.markCancelledStatus(taskId);
+        } catch (RuntimeException ex) {
+            log.warn("更新群发任务状态为 CANCELLED 失败（Redis 撤回标记已生效）: taskId={}, error={}",
+                    taskId, ex.getMessage());
         }
     }
 

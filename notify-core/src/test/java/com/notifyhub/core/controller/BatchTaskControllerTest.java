@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notifyhub.core.batch.BatchTaskStateStore;
 import com.notifyhub.core.batch.BatchTaskStatus;
+import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.RedisKeys;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -65,6 +67,9 @@ class BatchTaskControllerTest {
 
     @Autowired
     private BatchTaskStateStore batchTaskStateStore;
+
+    @Autowired
+    private TaskCancelChecker taskCancelChecker;
 
     private final List<String> createdTaskIds = new ArrayList<>();
 
@@ -106,6 +111,7 @@ class BatchTaskControllerTest {
         for (String taskId : createdTaskIds) {
             stringRedisTemplate.delete(RedisKeys.taskStatusKey(taskId));
             stringRedisTemplate.delete(RedisKeys.taskCancelKey(taskId));
+            taskCancelChecker.evictLocal(taskId);
         }
         createdTaskIds.clear();
     }
@@ -189,6 +195,65 @@ class BatchTaskControllerTest {
         mockMvc.perform(multipart("/api/v1/tasks/batch-send")
                         .file(validFile)
                         .param("templateCode", TEST_EMAIL_TPL))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+    }
+
+    @Test
+    void shouldCancelBatchTaskWriteRedisFlagRefreshLocalCacheAndSupportIdempotency() throws Exception {
+        String csv = "receiver,name,code\n13800138000,测试用户,C001\n";
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "cancel-test.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        MvcResult submitResult = mockMvc.perform(multipart("/api/v1/tasks/batch-send")
+                        .file(file)
+                        .param("templateCode", TEST_TPL_CODE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andReturn();
+
+        String taskId = objectMapper.readTree(submitResult.getResponse().getContentAsString())
+                .path("data").path("taskId").asText();
+        createdTaskIds.add(taskId);
+
+        // 等待后台流式投递完成，模拟「分片已入队但消费者仍在消费」的场景
+        awaitTerminalState(taskId, 10_000);
+
+        // 首次撤回：写 Redis 撤回键 + 刷新本地 Caffeine + 广播 MSG_TASK_CANCEL_TOPIC + 状态切 CANCELLED
+        mockMvc.perform(post("/api/v1/tasks/{taskId}/cancel", taskId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.taskId").value(taskId))
+                .andExpect(jsonPath("$.data.status").value(BatchTaskStatus.CANCELLED.name()))
+                .andExpect(jsonPath("$.data.alreadyCancelled").value(false))
+                .andExpect(jsonPath("$.data.broadcastSent").value(true))
+                .andExpect(jsonPath("$.data.cancelledAt").isNotEmpty());
+
+        String cancelKey = RedisKeys.taskCancelKey(taskId);
+        assertEquals(TaskCancelChecker.CANCEL_FLAG_VALUE, stringRedisTemplate.opsForValue().get(cancelKey));
+        Long ttlSeconds = stringRedisTemplate.getExpire(cancelKey);
+        assertNotNull(ttlSeconds);
+        assertTrue(ttlSeconds > 86_000 && ttlSeconds <= 86_400, "撤回标记 TTL 应为 86400 秒，实际: " + ttlSeconds);
+        assertTrue(taskCancelChecker.isCancelledLocally(taskId), "本节点 Caffeine 撤回集合应立即刷新");
+        assertEquals(BatchTaskStatus.CANCELLED.name(),
+                batchTaskStateStore.getState(taskId).get(BatchTaskStateStore.FIELD_STATUS));
+
+        // 重复撤回幂等返回 alreadyCancelled=true
+        mockMvc.perform(post("/api/v1/tasks/{taskId}/cancel", taskId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.status").value(BatchTaskStatus.CANCELLED.name()))
+                .andExpect(jsonPath("$.data.alreadyCancelled").value(true))
+                .andExpect(jsonPath("$.data.broadcastSent").value(true));
+    }
+
+    @Test
+    void shouldRejectCancelForUnknownOrBlankTaskId() throws Exception {
+        mockMvc.perform(post("/api/v1/tasks/{taskId}/cancel", "TASK_DOES_NOT_EXIST_999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.TASK_NOT_FOUND.getCode()));
+
+        mockMvc.perform(post("/api/v1/tasks/{taskId}/cancel", "   "))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
     }

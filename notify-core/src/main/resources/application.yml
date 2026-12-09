@@ -57,6 +57,8 @@ notify:
     queue-capacity: 32
     task-ttl-seconds: 86400
     cancel-check-interval-lines: 100
+    cancel-cache-max-size: 10000
+    cancel-negative-cache-ttl-ms: 500
 
 rocketmq:
   name-server: 127.0.0.1:9876
