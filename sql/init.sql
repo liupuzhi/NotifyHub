@@ -36,6 +36,7 @@ CREATE TABLE `msg_record` (
                               `requeue_count` TINYINT NOT NULL DEFAULT 0 COMMENT 'status=10 扫尾补偿重投次数',
                               `query_count` TINYINT NOT NULL DEFAULT 0 COMMENT '主动反查供应商送达结果次数',
                               `next_query_time` DATETIME DEFAULT NULL COMMENT '下次主动反查时间(阶梯退避)',
+                              `next_retry_time` DATETIME DEFAULT NULL COMMENT '下次后台自动重投时间(低优短信/邮件重试耗尽阶梯退避)',
                               `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                               `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
                               PRIMARY KEY (`id`),
@@ -43,6 +44,7 @@ CREATE TABLE `msg_record` (
                               UNIQUE KEY `uk_biz_id` (`biz_id`),
                               KEY `idx_vendor_msg_id` (`vendor_msg_id`),
                               KEY `idx_status_update_time` (`status`, `update_time`),
+                              KEY `idx_status_next_retry` (`status`, `next_retry_time`),
                               KEY `idx_manual_review` (`manual_review`, `update_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息发送流水明细表';
 

@@ -75,6 +75,9 @@ public class MsgRecord {
     /** 下次主动反查时间（阶梯退避） */
     private LocalDateTime nextQueryTime;
 
+    /** 下次后台自动重投时间（低优短信/邮件重试耗尽阶梯退避） */
+    private LocalDateTime nextRetryTime;
+
     /** 创建时间 */
     private LocalDateTime createTime;
 

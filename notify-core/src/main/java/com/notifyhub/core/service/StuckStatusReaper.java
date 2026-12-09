@@ -1,6 +1,7 @@
 package com.notifyhub.core.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.channel.EmailChannelSender;
 import com.notifyhub.core.channel.SmsChannelSender;
 import com.notifyhub.core.client.VendorClient;
@@ -11,6 +12,7 @@ import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.dto.VendorDeliveryQueryResp;
 import com.notifyhub.core.model.entity.MsgRecord;
 import com.notifyhub.core.model.entity.MsgTemplate;
+import com.notifyhub.core.mq.BatchDispatchProcessor;
 import com.notifyhub.core.mq.MessageDispatchExecutor;
 import com.notifyhub.core.mq.MessageDispatchTask;
 import com.notifyhub.core.mq.MqTopics;
@@ -27,17 +29,17 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 中间态消息全链路扫尾与主动对账任务，覆盖全部 4 种非终态：
+ * 中间态扫尾、主动对账与低优/邮件全自动重投任务。
  *
+ * <p>核心分类策略（消除常规人工兜底）：</p>
  * <ul>
- *   <li>{@code 10 已受理}：已过期（如验证码超过有效发送时间）直接作废转 {@code 40} 绝不补发；
- *       未过期且滞留超时的记录通过普通 {@code syncSend} 补偿重投回对应 Topic（最多重试配置上限次），
- *       达上限后转 {@code 40 + manual_review=1} 并告警。</li>
- *   <li>{@code 15 发送中}：消费者抢占后失联，结果未知；超时转 {@code 45 结果未知 + manual_review=1}。</li>
- *   <li>{@code 20 通道已受理}：仅针对依赖异步回执的短信渠道，超期未收到回执时主动向供应商查单对账，
- *       按阶梯退避收敛至 {@code 30/40} 或升级 {@code manual_review=1}。</li>
- *   <li>{@code 45 结果未知}：转 {@code 40} 前先向供应商主动反查一次——已送达修正为 {@code 30}，
- *       受理中转回 {@code 20} 继续跟踪，确认未受理时按有效期决定安全重投或作废失败，查询不可达时兜底转 {@code 40}。</li>
+ *   <li><strong>高优短信（验证码/强时效提醒，SMS + priority=1）</strong>：仅依靠 MQ 1s 快速重试，
+ *       任何超时、滞留或重试耗尽一律直接丢弃落 {@code 40 (manual_review=0)} 并打 {@code [ALERT]}，绝不事后补发；
+ *       对已交由供应商的 {@code 20/45} 仍允许反查修正为 {@code 30} 以保证账目准确。</li>
+ *   <li><strong>低优短信（SMS + priority=2）与邮件（EMAIL）</strong>：全自动后台重投闭环——
+ *       涵盖 {@code 10} 滞留、{@code 15} 卡死（邮件直投、低优短信经 {@code 45} 查单后未收敛重投）、
+ *       {@code 20} 反查未命中及 {@code 40 (5000/5001/5002)} 阶梯退避重投；每次补投前校验有效期、群发撤回标记与总次数上限，
+ *       达上限或过期后终止重试并落 {@code 40 (manual_review=0)}。</li>
  * </ul>
  */
 @Slf4j
@@ -45,15 +47,16 @@ import java.util.List;
 @RequiredArgsConstructor
 public class StuckStatusReaper {
 
+    static final String HIGH_PRIORITY_STALE_DROP_REASON = "高优消息滞留超时，已直接丢弃不再补发";
+    static final String HIGH_PRIORITY_SENDING_INTERRUPTED_REASON = "高优消息发送中断，等待回执/反查确认，过期不补发";
+    static final String LOW_PRIORITY_SENDING_INTERRUPTED_REASON = "抢占发送权后未完成外发，等待回执/反查或自动重投";
     static final String UNKNOWN_TIMEOUT_FAIL_REASON = "超时未收到供应商回执，结果无法确认";
-    static final String SENDING_TIMEOUT_FAIL_REASON = "抢占发送权后未完成外发，结果未知，待人工核对";
-    static final String ACCEPTED_REQUEUE_EXHAUSTED_REASON = "消息长期滞留已受理态，补偿重投达到上限，待人工核对";
-    static final String ACCEPTED_ROUTE_MISSING_REASON = "消息长期滞留已受理态且缺少路由快照，待人工核对";
-    static final String VENDOR_QUERY_EXHAUSTED_REASON = "通道受理后多次主动反查仍未确认终态，待人工核对";
-    static final String VENDOR_RECORD_NOT_FOUND_REASON = "通道已受理记录主动反查未命中供应商记录，待人工核对";
-    static final String UNKNOWN_VENDOR_NOT_FOUND_REASON = "主动反查确认供应商未受理，转终态失败";
+    static final String AUTO_RETRY_EXHAUSTED_REASON = "后台自动重投达到上限仍未成功，已放弃";
+    static final String ROUTE_MISSING_FAIL_REASON = "消息缺少路由快照且无法回查模板，已放弃";
+    static final String VENDOR_QUERY_EXHAUSTED_REASON = "通道受理后多次主动反查仍未确认终态，已终止追踪";
+    static final String VENDOR_RECORD_NOT_FOUND_REASON = "主动反查未命中供应商受理记录，已放弃";
 
-    private static final int MANUAL_REVIEW_REQUIRED = 1;
+    private static final String BATCH_BIZ_ID_PREFIX = "TASK_";
 
     private final MsgRecordMapper msgRecordMapper;
     private final StatusReaperProperties properties;
@@ -61,28 +64,29 @@ public class StuckStatusReaper {
     private final TemplateCacheService templateCacheService;
     private final VendorClient vendorClient;
     private final CallbackService callbackService;
+    private final TaskCancelChecker taskCancelChecker;
 
     /**
-     * 周期性执行全部中间态兜底与主动对账；各阶段独立捕获异常，防止单段故障阻断其余状态收敛。
+     * 周期性执行全链路扫尾、主动对账与低优/邮件自动重投；各阶段独立异常隔离。
      */
     @Scheduled(fixedDelayString = "${notify.status.reap-interval-ms:60000}")
     public void reapExpiredStatuses() {
         int expiredAccepted = runIsolated("10 过期作废", this::reapExpiredAccepted);
-        int requeuedAccepted = runIsolated("10 滞留重投", this::requeueStaleAccepted);
-        int markedSending = runIsolated("15 超时转未知", this::markStaleSendingAsUnknown);
+        int handledAccepted = runIsolated("10 滞留处理", this::requeueStaleAccepted);
+        int handledSending = runIsolated("15 超时处理", this::markStaleSendingAsUnknown);
         int reconciledVendor = runIsolated("20 主动反查", this::reconcileStaleVendorAccepted);
-        int resolvedUnknown = runIsolated("45 查单与收割", this::reapExpiredUnknown);
+        int resolvedUnknown = runIsolated("45 查单与收敛/重投", this::reapExpiredUnknown);
+        int retriedFailed = runIsolated("40 阶梯自动重投", this::requeueFailedAutoRetryable);
 
-        if (expiredAccepted > 0 || requeuedAccepted > 0 || markedSending > 0
-                || reconciledVendor > 0 || resolvedUnknown > 0) {
-            log.info("扫尾与对账完成：10过期作废={}，10滞留处理={}，15转未知={}，20反查处理={}，45收割/收敛={}",
-                    expiredAccepted, requeuedAccepted, markedSending, reconciledVendor, resolvedUnknown);
+        if (expiredAccepted > 0 || handledAccepted > 0 || handledSending > 0
+                || reconciledVendor > 0 || resolvedUnknown > 0 || retriedFailed > 0) {
+            log.info("扫尾与对账完成：10过期作废={}，10滞留={}，15超时={}，20反查={}，45收割/重投={}，40自动重投={}",
+                    expiredAccepted, handledAccepted, handledSending, reconciledVendor, resolvedUnknown, retriedFailed);
         }
     }
 
     /**
-     * 清理已超过有效发送截止时间的 {@code 10 已受理} 记录（例如断电/积压导致过期的验证码）：
-     * 直接落 {@code 40 + MESSAGE_EXPIRED} 并告警，绝不补发打扰用户。
+     * 清理已超过有效发送截止时间的 {@code 10 已受理} 记录：直接作废落 {@code 40 + MESSAGE_EXPIRED}，绝不补发。
      */
     public int reapExpiredAccepted() {
         List<MsgRecord> expired = msgRecordMapper.selectExpiredAccepted(effectiveBatchSize());
@@ -94,7 +98,8 @@ public class StuckStatusReaper {
                     .set(MsgRecord::getStatus, MsgStatus.FAILED)
                     .set(MsgRecord::getErrorCode, ErrorCode.MESSAGE_EXPIRED.getCode())
                     .set(MsgRecord::getFailReason, MessageDispatchExecutor.EXPIRED_FAIL_REASON)
-                    .set(MsgRecord::getManualReview, 0));
+                    .set(MsgRecord::getManualReview, 0)
+                    .set(MsgRecord::getNextRetryTime, null));
             if (affected > 0) {
                 count++;
                 log.error("[ALERT] 10 已受理消息超过有效发送时间，已直接作废绝不补发: messageId={}, templateCode={}, expireTime={}",
@@ -105,10 +110,10 @@ public class StuckStatusReaper {
     }
 
     /**
-     * 扫尾滞留超时且未过期的 {@code 10 已受理} 记录：
+     * 处理滞留超时的 {@code 10 已受理} 记录：
      * <ul>
-     *   <li>未达补偿上限：CAS 递增 {@code requeue_count} 并用普通 {@code syncSend} 补投回原 Topic；</li>
-     *   <li>已达补偿上限或缺少路由信息：转 {@code 40 + manual_review=1} 并输出 {@code [ALERT]}。</li>
+     *   <li>高优短信：直接丢弃落 {@code 40 (manual_review=0)}，绝不补发；</li>
+     *   <li>低优短信与邮件：校验群发撤回标记与补投上限后，CAS 递增 {@code requeue_count} 并用普通 {@code syncSend} 重投。</li>
      * </ul>
      */
     public int requeueStaleAccepted() {
@@ -116,57 +121,88 @@ public class StuckStatusReaper {
                 properties.getAcceptedTimeoutSeconds(), effectiveBatchSize());
         int handled = 0;
         for (MsgRecord record : stale) {
-            int currentCount = record.getRequeueCount() == null ? 0 : record.getRequeueCount();
-            if (currentCount >= properties.getMaxAcceptedRequeueCount()) {
-                if (markAcceptedFailedForReview(record, ACCEPTED_REQUEUE_EXHAUSTED_REASON)) {
-                    handled++;
-                }
-                continue;
-            }
-
             RouteInfo route = resolveRoute(record);
             if (route == null) {
-                if (markAcceptedFailedForReview(record, ACCEPTED_ROUTE_MISSING_REASON)) {
+                if (dropRecordToFailed(record, MsgStatus.ACCEPTED,
+                        ErrorCode.SYSTEM_ERROR.getCode(), ROUTE_MISSING_FAIL_REASON)) {
                     handled++;
                 }
                 continue;
             }
 
-            // CAS 乐观锁：同时防止多实例重复补投，并由 MySQL 二次校验 expire_time >= NOW()
+            if (StatusReaperProperties.isHighPrioritySms(route.channelType(), route.priority())) {
+                if (dropRecordToFailed(record, MsgStatus.ACCEPTED,
+                        ErrorCode.MESSAGE_EXPIRED.getCode(), HIGH_PRIORITY_STALE_DROP_REASON)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            if (isBatchCancelled(record)) {
+                if (markRecordCancelled(record, MsgStatus.ACCEPTED)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            int currentCount = safeCount(record.getRequeueCount());
+            if (currentCount >= properties.getMaxAcceptedRequeueCount()) {
+                if (dropRecordToFailed(record, MsgStatus.ACCEPTED,
+                        ErrorCode.SYSTEM_ERROR.getCode(), AUTO_RETRY_EXHAUSTED_REASON)) {
+                    handled++;
+                }
+                continue;
+            }
+
             int claimed = msgRecordMapper.claimAcceptedForRequeue(record.getId(), currentCount);
             if (claimed == 0) {
                 continue;
             }
-
             handled++;
-            String topic = MqTopics.resolveTopic(route.channelType(), route.priority());
-            MessageDispatchTask task = buildDispatchTask(record, route);
-            dispatchPlainCompensation(topic, task, currentCount + 1);
+            dispatchPlainCompensation(MqTopics.resolveTopic(route.channelType(), route.priority()),
+                    buildDispatchTask(record, route), currentCount + 1);
         }
         return handled;
     }
 
     /**
-     * 把长期停留在 {@code 15 发送中} 的记录转成 {@code 45 结果未知}，并标记人工介入。
+     * 处理滞留超时的 {@code 15 发送中} 记录：
+     * <ul>
+     *   <li>邮件（无异步回执/查单接口）：未过期且未达上限直接原子退回 {@code 10} 并自动重投；</li>
+     *   <li>短信（高优/低优）：转 {@code 45 (manual_review=0)} 等待回执或下一阶段的供应商查单裁决。</li>
+     * </ul>
      */
     public int markStaleSendingAsUnknown() {
         List<MsgRecord> stuck = msgRecordMapper.selectStaleSending(
                 properties.getSendingTimeoutSeconds(), effectiveBatchSize());
-        int marked = 0;
+        int handled = 0;
         for (MsgRecord record : stuck) {
+            RouteInfo route = resolveRoute(record);
+            if (route != null && EmailChannelSender.CHANNEL_EMAIL.equals(route.channelType())) {
+                if (requeueOrDropEmailSending(record, route)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            boolean highPriority = route != null
+                    && StatusReaperProperties.isHighPrioritySms(route.channelType(), route.priority());
+            String reason = highPriority
+                    ? HIGH_PRIORITY_SENDING_INTERRUPTED_REASON
+                    : LOW_PRIORITY_SENDING_INTERRUPTED_REASON;
             int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                     .eq(MsgRecord::getId, record.getId())
                     .eq(MsgRecord::getStatus, MsgStatus.SENDING)
                     .set(MsgRecord::getStatus, MsgStatus.UNKNOWN)
-                    .set(MsgRecord::getFailReason, SENDING_TIMEOUT_FAIL_REASON)
-                    .set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED));
+                    .set(MsgRecord::getFailReason, reason)
+                    .set(MsgRecord::getManualReview, 0));
             if (affected > 0) {
-                marked++;
-                log.error("[ALERT] 15 发送中长时间未回写，转结果未知，待核对: messageId={}",
-                        record.getMessageId());
+                handled++;
+                log.error("[ALERT] 15 发送中长时间未回写，转 45 结果未知等待回执/反查: messageId={}, highPriority={}",
+                        record.getMessageId(), highPriority);
             }
         }
-        return marked;
+        return handled;
     }
 
     /**
@@ -189,8 +225,11 @@ public class StuckStatusReaper {
 
     /**
      * 处理超过等待窗口的 {@code 45 结果未知} 记录：
-     * 短信渠道先主动反查供应商，根据权威结果收敛到 {@code 30/20/40}（未受理且未过期可安全补投），
-     * 查单关闭、不可达或无回执渠道（如 EMAIL）则回落到 {@code 40 终态失败}。
+     * <ul>
+     *   <li>短信渠道先主动反查供应商：{@code DELIVERED → 30}、{@code FAILED → 40}、{@code PENDING → 20}；</li>
+     *   <li>{@code NOT_FOUND}、查单不可达或邮件渠道：高优短信直接丢弃落 {@code 40 (manual_review=0)}；
+     *       低优短信与邮件自动退回 {@code 10} 重投（受有效期、撤回标记与补投上限约束）。</li>
+     * </ul>
      */
     public int reapExpiredUnknown() {
         List<MsgRecord> expired = msgRecordMapper.selectExpiredUnknown(
@@ -204,8 +243,79 @@ public class StuckStatusReaper {
         return resolved;
     }
 
+    /**
+     * 扫描到达阶梯重投时间的 {@code 40} 可重试失败记录（仅限低优短信与邮件，错误码 {@code 5000/5001/5002}），
+     * 自动退回 {@code 10} 并重新投递 MQ，彻底取代人工补发。
+     */
+    public int requeueFailedAutoRetryable() {
+        List<MsgRecord> due = msgRecordMapper.selectFailedDueForAutoRetry(effectiveBatchSize());
+        int handled = 0;
+        for (MsgRecord record : due) {
+            RouteInfo route = resolveRoute(record);
+            if (route == null || !StatusReaperProperties.isAutoRetryEligible(route.channelType(), route.priority())) {
+                // 高优短信或缺少路由信息：清除调度时间，绝不自动重投
+                clearNextRetryTime(record);
+                continue;
+            }
+
+            if (isBatchCancelled(record)) {
+                if (markRecordCancelled(record, MsgStatus.FAILED)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            if (isExpired(record)) {
+                if (dropRecordToFailed(record, MsgStatus.FAILED,
+                        ErrorCode.MESSAGE_EXPIRED.getCode(), MessageDispatchExecutor.EXPIRED_FAIL_REASON)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            int currentCount = safeCount(record.getRequeueCount());
+            if (currentCount >= properties.getMaxAcceptedRequeueCount()) {
+                if (dropRecordToFailed(record, MsgStatus.FAILED,
+                        record.getErrorCode() != null ? record.getErrorCode() : ErrorCode.SYSTEM_ERROR.getCode(),
+                        AUTO_RETRY_EXHAUSTED_REASON)) {
+                    handled++;
+                }
+                continue;
+            }
+
+            int claimed = msgRecordMapper.claimFailedForAutoRetry(record.getId(), currentCount);
+            if (claimed == 0) {
+                continue;
+            }
+            handled++;
+            dispatchPlainCompensation(MqTopics.resolveTopic(route.channelType(), route.priority()),
+                    buildDispatchTask(record, route), currentCount + 1);
+        }
+        return handled;
+    }
+
+    private boolean requeueOrDropEmailSending(MsgRecord record, RouteInfo route) {
+        if (isExpired(record)) {
+            return dropRecordToFailed(record, MsgStatus.SENDING,
+                    ErrorCode.MESSAGE_EXPIRED.getCode(), MessageDispatchExecutor.EXPIRED_FAIL_REASON);
+        }
+        int currentCount = safeCount(record.getRequeueCount());
+        if (currentCount >= properties.getMaxAcceptedRequeueCount()) {
+            return dropRecordToFailed(record, MsgStatus.SENDING,
+                    ErrorCode.SYSTEM_ERROR.getCode(), AUTO_RETRY_EXHAUSTED_REASON);
+        }
+        int claimed = msgRecordMapper.claimSendingForRequeue(record.getId(), currentCount);
+        if (claimed == 0) {
+            return false;
+        }
+        dispatchPlainCompensation(MqTopics.EMAIL, buildDispatchTask(record, route), currentCount + 1);
+        log.info("邮件 15 卡死已自动退回 10 并重投: messageId={}, requeueCount={}",
+                record.getMessageId(), currentCount + 1);
+        return true;
+    }
+
     private boolean reconcileSingleVendorAccepted(MsgRecord record) {
-        int currentAttempts = record.getQueryCount() == null ? 0 : record.getQueryCount();
+        int currentAttempts = safeCount(record.getQueryCount());
         VendorDeliveryQueryResp resp = vendorClient.queryDeliveryStatus(record.getVendorCode(), record.getMessageId());
         if (resp == null) {
             return handleVendorAcceptedPendingOrUnavailable(record, currentAttempts, "查单请求失败");
@@ -231,23 +341,36 @@ public class StuckStatusReaper {
             return updated;
         }
         if (VendorDeliveryQueryResp.STATUS_NOT_FOUND.equalsIgnoreCase(status)) {
-            int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
-                    .eq(MsgRecord::getId, record.getId())
-                    .eq(MsgRecord::getStatus, MsgStatus.VENDOR_ACCEPTED)
-                    .set(MsgRecord::getQueryCount, currentAttempts + 1)
-                    .set(MsgRecord::getNextQueryTime, null)
-                    .set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED)
-                    .set(MsgRecord::getFailReason, VENDOR_RECORD_NOT_FOUND_REASON));
-            if (affected > 0) {
-                log.error("[ALERT] 20 通道已受理记录在供应商侧未查到，已标记人工核对: messageId={}, vendorCode={}",
-                        record.getMessageId(), record.getVendorCode());
-                return true;
-            }
-            return false;
+            return handleVendorAcceptedNotFound(record);
         }
 
-        // PENDING 或未识别非终态：按阶梯退避安排下次反查，超限后标人工介入
         return handleVendorAcceptedPendingOrUnavailable(record, currentAttempts, "供应商仍处于 PENDING");
+    }
+
+    private boolean handleVendorAcceptedNotFound(MsgRecord record) {
+        RouteInfo route = resolveRoute(record);
+        if (route != null && StatusReaperProperties.isAutoRetryEligible(route.channelType(), route.priority())) {
+            if (isBatchCancelled(record)) {
+                return markRecordCancelled(record, MsgStatus.VENDOR_ACCEPTED);
+            }
+            if (isExpired(record)) {
+                return dropRecordToFailed(record, MsgStatus.VENDOR_ACCEPTED,
+                        ErrorCode.MESSAGE_EXPIRED.getCode(), MessageDispatchExecutor.EXPIRED_FAIL_REASON);
+            }
+            int currentCount = safeCount(record.getRequeueCount());
+            if (currentCount < properties.getMaxAcceptedRequeueCount()) {
+                int claimed = msgRecordMapper.claimVendorAcceptedForRequeue(record.getId(), currentCount);
+                if (claimed > 0) {
+                    dispatchPlainCompensation(MqTopics.resolveTopic(route.channelType(), route.priority()),
+                            buildDispatchTask(record, route), currentCount + 1);
+                    log.info("低优 20 反查供应商未命中，已自动退回 10 重投: messageId={}, requeueCount={}",
+                            record.getMessageId(), currentCount + 1);
+                    return true;
+                }
+                return false;
+            }
+        }
+        return dropRecordToFailed(record, MsgStatus.VENDOR_ACCEPTED, null, VENDOR_RECORD_NOT_FOUND_REASON);
     }
 
     private boolean handleVendorAcceptedPendingOrUnavailable(MsgRecord record, int currentAttempts, String detail) {
@@ -257,12 +380,14 @@ public class StuckStatusReaper {
                     .eq(MsgRecord::getId, record.getId())
                     .eq(MsgRecord::getStatus, MsgStatus.VENDOR_ACCEPTED)
                     .eq(MsgRecord::getQueryCount, currentAttempts)
+                    .set(MsgRecord::getStatus, MsgStatus.FAILED)
                     .set(MsgRecord::getQueryCount, nextAttempt)
                     .set(MsgRecord::getNextQueryTime, null)
-                    .set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED)
+                    .set(MsgRecord::getNextRetryTime, null)
+                    .set(MsgRecord::getManualReview, 0)
                     .set(MsgRecord::getFailReason, VENDOR_QUERY_EXHAUSTED_REASON));
             if (affected > 0) {
-                log.error("[ALERT] 20 主动反查达到上限仍无终态，已标记人工核对: messageId={}, attempts={}, detail={}",
+                log.error("[ALERT] 20 主动反查达到上限仍无终态，已终止追踪落 40: messageId={}, attempts={}, detail={}",
                         record.getMessageId(), nextAttempt, detail);
                 return true;
             }
@@ -284,121 +409,128 @@ public class StuckStatusReaper {
             VendorDeliveryQueryResp resp =
                     vendorClient.queryDeliveryStatus(record.getVendorCode(), record.getMessageId());
             if (resp != null) {
-                return applyUnknownQueryResponse(record, resp);
+                String status = resp.getDeliveryStatus();
+                if (VendorDeliveryQueryResp.STATUS_DELIVERED.equalsIgnoreCase(status)) {
+                    boolean updated = callbackService.applyDeliveryResult(
+                            record, resp.getVendorCode(), resp.getVendorMsgId(), true, null);
+                    if (updated) {
+                        log.info("45 收割前主动反查确认已送达，修正为 30: messageId={}, vendorMsgId={}",
+                                record.getMessageId(), resp.getVendorMsgId());
+                    }
+                    return updated;
+                }
+                if (VendorDeliveryQueryResp.STATUS_FAILED.equalsIgnoreCase(status)) {
+                    boolean updated = callbackService.applyDeliveryResult(
+                            record, resp.getVendorCode(), resp.getVendorMsgId(), false, resp.getFailReason());
+                    if (updated) {
+                        log.info("45 收割前主动反查确认投递失败，转 40: messageId={}, reason={}",
+                                record.getMessageId(), resp.getFailReason());
+                    }
+                    return updated;
+                }
+                if (VendorDeliveryQueryResp.STATUS_PENDING.equalsIgnoreCase(status)) {
+                    long delaySeconds = properties.resolveNextQueryBackoffSeconds(1);
+                    int affected = msgRecordMapper.transitionUnknownToVendorAccepted(
+                            record.getId(), resp.getVendorCode(), resp.getVendorMsgId(), delaySeconds);
+                    if (affected > 0) {
+                        log.info("45 收割前主动反查确认供应商已受理，转回 20 持续跟踪: messageId={}, vendorMsgId={}",
+                                record.getMessageId(), resp.getVendorMsgId());
+                        return true;
+                    }
+                    return false;
+                }
             }
         }
-        return fallbackReapUnknownToFailed(record);
+        return resolveUnknownByPolicy(record);
     }
 
-    private boolean applyUnknownQueryResponse(MsgRecord record, VendorDeliveryQueryResp resp) {
-        String status = resp.getDeliveryStatus();
-        if (VendorDeliveryQueryResp.STATUS_DELIVERED.equalsIgnoreCase(status)) {
-            boolean updated = callbackService.applyDeliveryResult(
-                    record, resp.getVendorCode(), resp.getVendorMsgId(), true, null);
-            if (updated) {
-                log.info("45 收割前主动反查确认已送达，修正为 30（避免误判失败与重复补发）: messageId={}, vendorMsgId={}",
-                        record.getMessageId(), resp.getVendorMsgId());
-            }
-            return updated;
-        }
-        if (VendorDeliveryQueryResp.STATUS_FAILED.equalsIgnoreCase(status)) {
-            boolean updated = callbackService.applyDeliveryResult(
-                    record, resp.getVendorCode(), resp.getVendorMsgId(), false, resp.getFailReason());
-            if (updated) {
-                log.info("45 收割前主动反查确认投递失败，转 40: messageId={}, reason={}",
-                        record.getMessageId(), resp.getFailReason());
-            }
-            return updated;
-        }
-        if (VendorDeliveryQueryResp.STATUS_PENDING.equalsIgnoreCase(status)) {
-            long delaySeconds = properties.resolveNextQueryBackoffSeconds(1);
-            int affected = msgRecordMapper.transitionUnknownToVendorAccepted(
-                    record.getId(), resp.getVendorCode(), resp.getVendorMsgId(), delaySeconds);
-            if (affected > 0) {
-                log.info("45 收割前主动反查确认供应商已受理，转回 20 持续跟踪: messageId={}, vendorMsgId={}",
-                        record.getMessageId(), resp.getVendorMsgId());
-                return true;
-            }
-            return false;
-        }
-        if (VendorDeliveryQueryResp.STATUS_NOT_FOUND.equalsIgnoreCase(status)) {
-            return handleUnknownVendorNotFound(record);
-        }
-        return fallbackReapUnknownToFailed(record);
-    }
-
-    private boolean handleUnknownVendorNotFound(MsgRecord record) {
-        LocalDateTime expireTime = record.getExpireTime();
-        if (expireTime != null && !expireTime.isAfter(LocalDateTime.now())) {
-            int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
-                    .eq(MsgRecord::getId, record.getId())
-                    .eq(MsgRecord::getStatus, MsgStatus.UNKNOWN)
-                    .set(MsgRecord::getStatus, MsgStatus.FAILED)
-                    .set(MsgRecord::getErrorCode, ErrorCode.MESSAGE_EXPIRED.getCode())
-                    .set(MsgRecord::getFailReason, MessageDispatchExecutor.EXPIRED_FAIL_REASON)
-                    .set(MsgRecord::getManualReview, 0));
-            if (affected > 0) {
-                log.error("[ALERT] 45 反查确认供应商未受理且消息已过期，直接作废绝不补发: messageId={}, expireTime={}",
-                        record.getMessageId(), expireTime);
-                return true;
-            }
-            return false;
-        }
-
-        int currentRequeueCount = record.getRequeueCount() == null ? 0 : record.getRequeueCount();
+    /**
+     * 45 超时未收敛（反查 NOT_FOUND、查单不可达/关闭、或邮件）的统一策略：
+     * <ul>
+     *   <li>高优短信：直接丢弃落 {@code 40 (manual_review=0)}，绝不重投；</li>
+     *   <li>低优短信与邮件：未撤回、未过期且未达补投上限时自动退回 {@code 10} 重投（低优短信依赖供应商幂等防重）。</li>
+     * </ul>
+     */
+    private boolean resolveUnknownByPolicy(MsgRecord record) {
         RouteInfo route = resolveRoute(record);
-        if (expireTime != null && route != null && currentRequeueCount < properties.getMaxAcceptedRequeueCount()) {
-            int claimed = msgRecordMapper.claimUnknownForRequeue(record.getId(), currentRequeueCount);
-            if (claimed > 0) {
-                String topic = MqTopics.resolveTopic(route.channelType(), route.priority());
-                MessageDispatchTask task = buildDispatchTask(record, route);
-                dispatchPlainCompensation(topic, task, currentRequeueCount + 1);
-                log.info("45 反查确认供应商未受理且消息仍在有效期内，已安全退回 10 并补投: messageId={}, requeueCount={}",
-                        record.getMessageId(), currentRequeueCount + 1);
-                return true;
+        if (route != null && StatusReaperProperties.isHighPrioritySms(route.channelType(), route.priority())) {
+            Integer errorCode = isExpired(record) ? ErrorCode.MESSAGE_EXPIRED.getCode() : null;
+            String reason = isExpired(record) ? MessageDispatchExecutor.EXPIRED_FAIL_REASON : UNKNOWN_TIMEOUT_FAIL_REASON;
+            return dropRecordToFailed(record, MsgStatus.UNKNOWN, errorCode, reason);
+        }
+
+        if (route != null && StatusReaperProperties.isAutoRetryEligible(route.channelType(), route.priority())) {
+            if (isBatchCancelled(record)) {
+                return markRecordCancelled(record, MsgStatus.UNKNOWN);
             }
+            if (isExpired(record)) {
+                return dropRecordToFailed(record, MsgStatus.UNKNOWN,
+                        ErrorCode.MESSAGE_EXPIRED.getCode(), MessageDispatchExecutor.EXPIRED_FAIL_REASON);
+            }
+            int currentCount = safeCount(record.getRequeueCount());
+            if (currentCount < properties.getMaxAcceptedRequeueCount()) {
+                int claimed = msgRecordMapper.claimUnknownForRequeue(record.getId(), currentCount);
+                if (claimed > 0) {
+                    dispatchPlainCompensation(MqTopics.resolveTopic(route.channelType(), route.priority()),
+                            buildDispatchTask(record, route), currentCount + 1);
+                    log.info("45 超时未收敛且允许自动重投，已退回 10 并补投: messageId={}, channel={}, requeueCount={}",
+                            record.getMessageId(), route.channelType(), currentCount + 1);
+                    return true;
+                }
+                return false;
+            }
+            return dropRecordToFailed(record, MsgStatus.UNKNOWN,
+                    ErrorCode.SYSTEM_ERROR.getCode(), AUTO_RETRY_EXHAUSTED_REASON);
         }
 
-        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
-                .eq(MsgRecord::getId, record.getId())
-                .eq(MsgRecord::getStatus, MsgStatus.UNKNOWN)
-                .set(MsgRecord::getStatus, MsgStatus.FAILED)
-                .set(MsgRecord::getFailReason, UNKNOWN_VENDOR_NOT_FOUND_REASON)
-                .set(MsgRecord::getManualReview, 0));
-        if (affected > 0) {
-            log.warn("45 反查确认供应商未受理，转终态失败: messageId={}", record.getMessageId());
-            return true;
-        }
-        return false;
+        return dropRecordToFailed(record, MsgStatus.UNKNOWN, null, UNKNOWN_TIMEOUT_FAIL_REASON);
     }
 
-    private boolean fallbackReapUnknownToFailed(MsgRecord record) {
-        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+    private boolean dropRecordToFailed(MsgRecord record, int expectedStatus, Integer errorCode, String failReason) {
+        var update = Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getId, record.getId())
-                .eq(MsgRecord::getStatus, MsgStatus.UNKNOWN)
+                .eq(MsgRecord::getStatus, expectedStatus)
                 .set(MsgRecord::getStatus, MsgStatus.FAILED)
-                .set(MsgRecord::getFailReason, UNKNOWN_TIMEOUT_FAIL_REASON));
-        if (affected > 0) {
-            log.warn("超时未收到回执，转终态失败: messageId={}", record.getMessageId());
-            return true;
-        }
-        return false;
-    }
-
-    private boolean markAcceptedFailedForReview(MsgRecord record, String failReason) {
-        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
-                .eq(MsgRecord::getId, record.getId())
-                .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
-                .set(MsgRecord::getStatus, MsgStatus.FAILED)
-                .set(MsgRecord::getErrorCode, ErrorCode.SYSTEM_ERROR.getCode())
                 .set(MsgRecord::getFailReason, failReason)
-                .set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED));
+                .set(MsgRecord::getManualReview, 0)
+                .set(MsgRecord::getNextQueryTime, null)
+                .set(MsgRecord::getNextRetryTime, null);
+        if (errorCode != null) {
+            update.set(MsgRecord::getErrorCode, errorCode);
+        }
+        int affected = msgRecordMapper.update(null, update);
         if (affected > 0) {
-            log.error("[ALERT] 10 已受理扫尾转终态失败并标记人工介入: messageId={}, reason={}",
-                    record.getMessageId(), failReason);
+            log.error("[ALERT] 消息已转终态失败不再补发: messageId={}, fromStatus={}, errorCode={}, reason={}",
+                    record.getMessageId(), expectedStatus, errorCode, failReason);
             return true;
         }
         return false;
+    }
+
+    private boolean markRecordCancelled(MsgRecord record, int expectedStatus) {
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getId, record.getId())
+                .eq(MsgRecord::getStatus, expectedStatus)
+                .set(MsgRecord::getStatus, MsgStatus.FAILED)
+                .set(MsgRecord::getErrorCode, null)
+                .set(MsgRecord::getFailReason, BatchDispatchProcessor.TASK_CANCELLED_REASON)
+                .set(MsgRecord::getManualReview, 0)
+                .set(MsgRecord::getNextQueryTime, null)
+                .set(MsgRecord::getNextRetryTime, null));
+        if (affected > 0) {
+            log.info("命中群发任务撤回标记，中止自动补投并落 40: messageId={}, bizId={}",
+                    record.getMessageId(), record.getBizId());
+            return true;
+        }
+        return false;
+    }
+
+    private void clearNextRetryTime(MsgRecord record) {
+        msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getId, record.getId())
+                .eq(MsgRecord::getStatus, MsgStatus.FAILED)
+                .set(MsgRecord::getNextRetryTime, null)
+                .set(MsgRecord::getManualReview, 0));
     }
 
     private void dispatchPlainCompensation(String topic, MessageDispatchTask task, int attempt) {
@@ -422,6 +554,9 @@ public class StuckStatusReaper {
     private RouteInfo resolveRoute(MsgRecord record) {
         if (StringUtils.hasText(record.getChannelType()) && record.getPriority() != null) {
             return new RouteInfo(record.getChannelType(), record.getPriority());
+        }
+        if (EmailChannelSender.EMAIL_VENDOR_CODE.equals(record.getVendorCode())) {
+            return new RouteInfo(EmailChannelSender.CHANNEL_EMAIL, 2);
         }
         if (!StringUtils.hasText(record.getTemplateCode())) {
             return null;
@@ -453,12 +588,42 @@ public class StuckStatusReaper {
                 .build();
     }
 
+    private boolean isBatchCancelled(MsgRecord record) {
+        if (taskCancelChecker == null || !StringUtils.hasText(record.getBizId())) {
+            return false;
+        }
+        String bizId = record.getBizId();
+        if (!bizId.startsWith(BATCH_BIZ_ID_PREFIX)) {
+            return false;
+        }
+        int lastUnderscore = bizId.lastIndexOf('_');
+        if (lastUnderscore <= BATCH_BIZ_ID_PREFIX.length()) {
+            return false;
+        }
+        String taskId = bizId.substring(0, lastUnderscore);
+        try {
+            return taskCancelChecker.isCancelled(taskId);
+        } catch (RuntimeException ex) {
+            log.warn("校验群发撤回状态失败，保守继续判断: taskId={}, error={}", taskId, ex.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isExpired(MsgRecord record) {
+        LocalDateTime expireTime = record.getExpireTime();
+        return expireTime != null && !expireTime.isAfter(LocalDateTime.now());
+    }
+
     private boolean isQueryableSmsRecord(MsgRecord record) {
         if (EmailChannelSender.EMAIL_VENDOR_CODE.equals(record.getVendorCode())) {
             return false;
         }
         return !StringUtils.hasText(record.getChannelType())
                 || SmsChannelSender.CHANNEL_SMS.equals(record.getChannelType());
+    }
+
+    private int safeCount(Integer value) {
+        return value == null ? 0 : value;
     }
 
     private int effectiveBatchSize() {

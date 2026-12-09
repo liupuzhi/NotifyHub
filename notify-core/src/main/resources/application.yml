@@ -62,6 +62,7 @@ notify:
   status:
     accepted-timeout-seconds: 300
     max-accepted-requeue-count: 3
+    auto-retry-backoff-seconds: [60, 300, 900]
     sending-timeout-seconds: 60
     vendor-accepted-timeout-seconds: 180
     max-vendor-query-attempts: 5

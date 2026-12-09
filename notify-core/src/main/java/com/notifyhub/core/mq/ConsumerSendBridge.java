@@ -2,6 +2,7 @@ package com.notifyhub.core.mq;
 
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.config.StatusReaperProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -66,17 +67,27 @@ public class ConsumerSendBridge {
             int errorCode = ex instanceof BizException bizException
                     ? bizException.getCode()
                     : ErrorCode.SYSTEM_ERROR.getCode();
+            boolean autoRetryEligible = StatusReaperProperties.isAutoRetryEligible(
+                    task.getChannelType(), task.getPriority());
             try {
-                dispatchExecutor.markFailed(messageId, ex.getMessage(), errorCode);
+                dispatchExecutor.markFailed(task, ex.getMessage(), errorCode);
             } catch (RuntimeException dbEx) {
                 log.error("[ALERT] 末次重试失败后一步落库 40 异常，状态保持 15 交由扫尾兜底: "
                                 + "messageId={}, bizId={}, errorCode={}, error={}",
                         messageId, task.getBizId(), errorCode, dbEx.getMessage(), dbEx);
             }
-            log.error("[ALERT] 重试耗尽，已标记待人工处理: messageId={}, bizId={}, templateCode={}, "
-                            + "errorCode={}, reconsumeTimes={}, reason={}",
-                    messageId, task.getBizId(), task.getTemplateCode(),
-                    errorCode, reconsumeTimes, ex.getMessage());
+            if (autoRetryEligible) {
+                log.warn("[ALERT] 重试耗尽，已落库 40 并排入后台阶梯自动重投（超上限或过期则放弃）: "
+                                + "messageId={}, bizId={}, templateCode={}, channelType={}, priority={}, "
+                                + "errorCode={}, reconsumeTimes={}, reason={}",
+                        messageId, task.getBizId(), task.getTemplateCode(), task.getChannelType(),
+                        task.getPriority(), errorCode, reconsumeTimes, ex.getMessage());
+            } else {
+                log.error("[ALERT] 高优消息重试耗尽已直接丢弃不再补发: messageId={}, bizId={}, templateCode={}, "
+                                + "errorCode={}, reconsumeTimes={}, reason={}",
+                        messageId, task.getBizId(), task.getTemplateCode(),
+                        errorCode, reconsumeTimes, ex.getMessage());
+            }
             return;
         }
         throw ex;

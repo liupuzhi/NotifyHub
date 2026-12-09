@@ -9,10 +9,11 @@ import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.FailReasonHelper;
 import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.config.StatusReaperProperties;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -27,16 +28,27 @@ import org.springframework.stereotype.Component;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class MessageDispatchExecutor {
 
     private static final String DEFAULT_SEND_FAIL_REASON = "外部通道发送失败";
     public static final String EXPIRED_FAIL_REASON = "消息超过有效发送时间，已作废不再补发";
 
-    private static final int MANUAL_REVIEW_REQUIRED = 1;
-
     private final ChannelRouter channelRouter;
     private final MsgRecordMapper msgRecordMapper;
+    private final StatusReaperProperties statusProperties;
+
+    public MessageDispatchExecutor(ChannelRouter channelRouter, MsgRecordMapper msgRecordMapper) {
+        this(channelRouter, msgRecordMapper, new StatusReaperProperties());
+    }
+
+    @Autowired
+    public MessageDispatchExecutor(ChannelRouter channelRouter,
+                                   MsgRecordMapper msgRecordMapper,
+                                   StatusReaperProperties statusProperties) {
+        this.channelRouter = channelRouter;
+        this.msgRecordMapper = msgRecordMapper;
+        this.statusProperties = statusProperties;
+    }
 
     /**
      * 抢占发送权并外发（默认可重试失败释放发送权）。
@@ -156,14 +168,40 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 落库终态失败并标记待人工介入（重试耗尽时由消费者调用）。
-     *
-     * <p>重试耗尽后消息会被确认、不再投递，因此这里保留结构化错误码并置
-     * {@code manual_review=1}，供运维按 {@code manual_review=1} 检索并人工处理。</p>
+     * 落库终态失败（重试耗尽时由消费者调用）：
+     * <ul>
+     *   <li>高优短信（验证码等）：直接丢弃，{@code manual_review=0}、{@code next_retry_time=NULL}；</li>
+     *   <li>低优短信与邮件：按阶梯退避写入 {@code next_retry_time}，由后台自动延迟重投，{@code manual_review=0}。</li>
+     * </ul>
+     */
+    public void markFailed(MessageDispatchTask task, String reason, int errorCode) {
+        boolean scheduleAutoRetry = task != null
+                && StatusReaperProperties.isAutoRetryEligible(task.getChannelType(), task.getPriority());
+        markFailedInternal(task != null ? task.getMessageId() : null, reason, errorCode, scheduleAutoRetry);
+    }
+
+    /**
+     * 兼容旧签名的终态失败落库（默认不安排后台自动重投）。
      */
     public void markFailed(String messageId, String reason, int errorCode) {
-        updateStatus(messageId, MsgStatus.FAILED,
-                FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON), errorCode, true);
+        markFailedInternal(messageId, reason, errorCode, false);
+    }
+
+    private void markFailedInternal(String messageId, String reason, int errorCode, boolean scheduleAutoRetry) {
+        String normalizedReason = FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON);
+        int affected = msgRecordMapper.markFailedWithRetrySchedule(
+                messageId,
+                normalizedReason,
+                errorCode,
+                scheduleAutoRetry ? 1 : 0,
+                statusProperties.getMaxAcceptedRequeueCount(),
+                statusProperties.resolveAutoRetryBackoffSeconds(0),
+                statusProperties.resolveAutoRetryBackoffSeconds(1),
+                statusProperties.resolveAutoRetryBackoffSeconds(2));
+        if (affected == 0) {
+            log.warn("回写消息失败状态未生效: messageId={}, errorCode={}, scheduleAutoRetry={}",
+                    messageId, errorCode, scheduleAutoRetry);
+        }
     }
 
     private void markSendSucceeded(String messageId, ChannelSendResult result) {
@@ -194,7 +232,7 @@ public class MessageDispatchExecutor {
             update.set(MsgRecord::getErrorCode, errorCode);
         }
         if (manualReview) {
-            update.set(MsgRecord::getManualReview, MANUAL_REVIEW_REQUIRED);
+            update.set(MsgRecord::getManualReview, 1);
         }
         int affected = msgRecordMapper.update(null, update);
         if (affected == 0) {

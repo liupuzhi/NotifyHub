@@ -16,6 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
@@ -45,6 +48,7 @@ class MessageDispatchExecutorTest {
         return MessageDispatchTask.builder()
                 .messageId(messageId)
                 .channelType("SMS")
+                .priority(1)
                 .receiver("13800138000")
                 .renderedContent("文案")
                 .build();
@@ -129,10 +133,28 @@ class MessageDispatchExecutorTest {
     }
 
     @Test
-    void shouldMarkFailedWhenRetriesExhausted() {
-        dispatchExecutor.markFailed("MSG_1", "HTTP 500", ErrorCode.VENDOR_REJECTED.getCode());
+    void shouldMarkFailedWithPolicyBasedAutoRetrySchedule() {
+        MessageDispatchTask highSms = task("MSG_HIGH");
+        dispatchExecutor.markFailed(highSms, "HTTP 500", ErrorCode.VENDOR_REJECTED.getCode());
+        verify(msgRecordMapper).markFailedWithRetrySchedule(
+                eq("MSG_HIGH"), eq("HTTP 500"), eq(ErrorCode.VENDOR_REJECTED.getCode()),
+                eq(0), anyInt(), anyLong(), anyLong(), anyLong());
 
-        verify(msgRecordMapper).update(any(), any());
+        MessageDispatchTask lowSms = MessageDispatchTask.builder()
+                .messageId("MSG_LOW").channelType("SMS").priority(2)
+                .receiver("13800138000").renderedContent("营销文案").build();
+        dispatchExecutor.markFailed(lowSms, "HTTP 500", ErrorCode.VENDOR_REJECTED.getCode());
+        verify(msgRecordMapper).markFailedWithRetrySchedule(
+                eq("MSG_LOW"), eq("HTTP 500"), eq(ErrorCode.VENDOR_REJECTED.getCode()),
+                eq(1), anyInt(), anyLong(), anyLong(), anyLong());
+
+        MessageDispatchTask email = MessageDispatchTask.builder()
+                .messageId("MSG_EMAIL").channelType("EMAIL").priority(1)
+                .receiver("alice@example.com").renderedContent("邮件文案").build();
+        dispatchExecutor.markFailed(email, "SMTP refused", ErrorCode.VENDOR_UNREACHABLE.getCode());
+        verify(msgRecordMapper).markFailedWithRetrySchedule(
+                eq("MSG_EMAIL"), eq("SMTP refused"), eq(ErrorCode.VENDOR_UNREACHABLE.getCode()),
+                eq(1), anyInt(), anyLong(), anyLong(), anyLong());
     }
 
     @Test
@@ -188,9 +210,10 @@ class MessageDispatchExecutorTest {
 
     @Test
     void shouldSwallowDbExceptionOnLastRetryMarkFailedSoRecordStaysSafelyIn15() {
-        // 第 1 次 update 为 10→15 抢占成功；第 2 次 update 为末次失败 15→40 落库遇 DB 闪断
-        when(msgRecordMapper.update(any(), any()))
-                .thenReturn(1)
+        // 第 1 次 update 为 10→15 抢占成功；末次失败 15→40 落库遇 DB 闪断
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        when(msgRecordMapper.markFailedWithRetrySchedule(
+                anyString(), anyString(), anyInt(), anyInt(), anyInt(), anyLong(), anyLong(), anyLong()))
                 .thenThrow(new org.springframework.dao.QueryTimeoutException("db blip during markFailed"));
         ChannelSender sender = mock(ChannelSender.class);
         when(channelRouter.route("SMS")).thenReturn(sender);
@@ -200,6 +223,9 @@ class MessageDispatchExecutorTest {
         // 末次重试 markFailed 遇 DB 闪断不得向外抛异常进 %DLQ%，也不释放回 10，保持 15 由扫尾兜底
         bridge.dispatch(task("MSG_LAST_DB_ERR"), 2, 2, "高优短信");
 
-        verify(msgRecordMapper, org.mockito.Mockito.times(2)).update(any(), any());
+        verify(msgRecordMapper, org.mockito.Mockito.times(1)).update(any(), any());
+        verify(msgRecordMapper, org.mockito.Mockito.times(1)).markFailedWithRetrySchedule(
+                eq("MSG_LAST_DB_ERR"), anyString(), eq(ErrorCode.VENDOR_REJECTED.getCode()),
+                eq(0), anyInt(), anyLong(), anyLong(), anyLong());
     }
 }

@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -84,6 +86,7 @@ class ClaimIdempotencyTest {
         return MessageDispatchTask.builder()
                 .messageId(messageId)
                 .channelType("SMS")
+                .priority(1)
                 .receiver("13800138000")
                 .renderedContent("验证码 123456")
                 .build();
@@ -187,16 +190,53 @@ class ClaimIdempotencyTest {
     }
 
     @Test
-    void exhaustedFailureShouldPersistErrorCodeAndFlagManualReview() {
+    void exhaustedFailureShouldDropHighPriorityAndScheduleAutoRetryForLowAndEmail() {
         insertAccepted("MSG_IDEM_5", "BIZ_IDEM_5");
 
-        dispatchExecutor.markFailed("MSG_IDEM_5", "VENDOR_A返回异常状态: 500",
+        // 高优短信重试耗尽：直接丢弃，manual_review=0 且不排自动重投
+        dispatchExecutor.markFailed(task("MSG_IDEM_5"), "VENDOR_A返回异常状态: 500",
                 ErrorCode.VENDOR_REJECTED.getCode());
 
-        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_5");
-        assertEquals(MsgStatus.FAILED, record.getStatus());
-        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), record.getErrorCode());
-        assertEquals(1, record.getManualReview());
+        MsgRecord highRecord = msgRecordMapper.selectByMessageId("MSG_IDEM_5");
+        assertEquals(MsgStatus.FAILED, highRecord.getStatus());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), highRecord.getErrorCode());
+        assertEquals(0, highRecord.getManualReview());
+        assertNull(highRecord.getNextRetryTime());
+
+        // 低优短信重试耗尽：写入阶梯 next_retry_time 进入后台全自动重投，manual_review=0
+        insertAccepted("MSG_IDEM_LOW_RETRY", "BIZ_IDEM_LOW_RETRY");
+        MessageDispatchTask lowTask = MessageDispatchTask.builder()
+                .messageId("MSG_IDEM_LOW_RETRY")
+                .channelType("SMS")
+                .priority(2)
+                .receiver("13800138000")
+                .renderedContent("活动通知")
+                .build();
+        dispatchExecutor.markFailed(lowTask, "VENDOR_A返回异常状态: 500",
+                ErrorCode.VENDOR_REJECTED.getCode());
+
+        MsgRecord lowRecord = msgRecordMapper.selectByMessageId("MSG_IDEM_LOW_RETRY");
+        assertEquals(MsgStatus.FAILED, lowRecord.getStatus());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), lowRecord.getErrorCode());
+        assertEquals(0, lowRecord.getManualReview());
+        assertNotNull(lowRecord.getNextRetryTime(), "低优短信重试耗尽应自动排入阶梯重投时间");
+
+        // 邮件重试耗尽：同样自动排入阶梯重投
+        insertAccepted("MSG_IDEM_EMAIL_RETRY", "BIZ_IDEM_EMAIL_RETRY");
+        MessageDispatchTask emailTask = MessageDispatchTask.builder()
+                .messageId("MSG_IDEM_EMAIL_RETRY")
+                .channelType("EMAIL")
+                .priority(1)
+                .receiver("alice@example.com")
+                .renderedContent("账单提醒")
+                .build();
+        dispatchExecutor.markFailed(emailTask, "SMTP连接失败",
+                ErrorCode.VENDOR_UNREACHABLE.getCode());
+
+        MsgRecord emailRecord = msgRecordMapper.selectByMessageId("MSG_IDEM_EMAIL_RETRY");
+        assertEquals(MsgStatus.FAILED, emailRecord.getStatus());
+        assertEquals(0, emailRecord.getManualReview());
+        assertNotNull(emailRecord.getNextRetryTime(), "邮件重试耗尽应自动排入阶梯重投时间");
     }
 
     @Test
@@ -228,13 +268,14 @@ class ClaimIdempotencyTest {
         when(failing.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "HTTP 500"));
 
         ConsumerSendBridge bridge = new ConsumerSendBridge(dispatchExecutor);
-        // reconsumeTimes=2 == lastReconsumeTime=2，末次重试直接 15 → 40 一步收敛且不抛异常
+        // reconsumeTimes=2 == lastReconsumeTime=2，高优短信末次重试直接 15 → 40 丢弃（manual_review=0）
         bridge.dispatch(task("MSG_IDEM_LAST"), 2, 2, "高优短信");
 
         MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_LAST");
         assertEquals(MsgStatus.FAILED, record.getStatus());
         assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), record.getErrorCode());
-        assertEquals(1, record.getManualReview());
+        assertEquals(0, record.getManualReview());
+        assertNull(record.getNextRetryTime());
     }
 
     @Test

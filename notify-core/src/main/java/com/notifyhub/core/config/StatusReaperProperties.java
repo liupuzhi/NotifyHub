@@ -15,8 +15,11 @@ public class StatusReaperProperties {
     /** 10 已受理最长等待时长（秒），超过且未过期则触发补偿重投 */
     private long acceptedTimeoutSeconds = 300L;
 
-    /** 10 扫尾补偿重投最大次数，超过后转 40 并标记人工介入 */
+    /** 低优短信/邮件后台自动补投最大次数（涵盖 10 滞留、15/45 异常与 40 重试耗尽） */
     private int maxAcceptedRequeueCount = 3;
+
+    /** 低优短信/邮件重试耗尽后后台延迟重投的阶梯退避间隔（秒） */
+    private List<Long> autoRetryBackoffSeconds = List.of(60L, 300L, 900L);
 
     /** 15 发送中最长占用时长（秒），超过说明抢占者失联，转 45 结果未知 */
     private long sendingTimeoutSeconds = 60L;
@@ -76,5 +79,34 @@ public class StatusReaperProperties {
         int index = Math.max(0, Math.min(completedAttempts - 1, vendorQueryBackoffSeconds.size() - 1));
         Long seconds = vendorQueryBackoffSeconds.get(index);
         return seconds == null || seconds <= 0 ? 60L : seconds;
+    }
+
+    /**
+     * 获取第 {@code attemptIndex}（从 0 开始）轮后台自动重投的延迟秒数。
+     */
+    public long resolveAutoRetryBackoffSeconds(int attemptIndex) {
+        if (autoRetryBackoffSeconds == null || autoRetryBackoffSeconds.isEmpty()) {
+            return 60L;
+        }
+        int index = Math.max(0, Math.min(attemptIndex, autoRetryBackoffSeconds.size() - 1));
+        Long seconds = autoRetryBackoffSeconds.get(index);
+        return seconds == null || seconds <= 0 ? 60L : seconds;
+    }
+
+    /**
+     * 判断是否为「高优短信（验证码/实时提醒）」：该类消息强时效，失败或超时直接丢弃、绝不进入后台重投或人工补发。
+     */
+    public static boolean isHighPrioritySms(String channelType, Integer priority) {
+        return "SMS".equals(channelType) && Integer.valueOf(1).equals(priority);
+    }
+
+    /**
+     * 判断是否为「低优短信或邮件」：该类消息支持全自动后台延迟重投，无需人工兜底。
+     */
+    public static boolean isAutoRetryEligible(String channelType, Integer priority) {
+        if ("EMAIL".equals(channelType)) {
+            return true;
+        }
+        return "SMS".equals(channelType) && !Integer.valueOf(1).equals(priority);
     }
 }

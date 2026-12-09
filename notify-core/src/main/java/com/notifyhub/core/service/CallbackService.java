@@ -96,7 +96,8 @@ public class CallbackService {
                 .eq(MsgRecord::getId, existing.getId())
                 .set(MsgRecord::getStatus, delivered ? MsgStatus.DELIVERED : MsgStatus.FAILED)
                 .set(MsgRecord::getManualReview, 0)
-                .set(MsgRecord::getNextQueryTime, null);
+                .set(MsgRecord::getNextQueryTime, null)
+                .set(MsgRecord::getNextRetryTime, null);
 
         if (delivered) {
             update.ne(MsgRecord::getStatus, MsgStatus.DELIVERED)
