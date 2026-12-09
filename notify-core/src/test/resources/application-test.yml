@@ -1,4 +1,6 @@
-# 测试环境专用配置：关闭 MQ 消费者，避免测试期间后台拉取并消费真实消息
+# 测试环境专用配置：关闭 MQ 消费者与默认外部查单，避免测试期间拉取真实消息或误连本地 8081
 notify:
   mq:
     consumers-enabled: false
+  status:
+    vendor-query-enabled: false

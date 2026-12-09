@@ -10,6 +10,7 @@ import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.config.BatchTaskExecutorConfig;
 import com.notifyhub.core.config.BatchTaskProperties;
+import com.notifyhub.core.config.StatusReaperProperties;
 import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.dto.BatchTaskSubmitResp;
 import com.notifyhub.core.model.entity.MsgTemplate;
@@ -24,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
@@ -75,6 +77,7 @@ public class BatchTaskService {
     private final BatchTaskStateStore batchTaskStateStore;
     private final RocketMQTemplate rocketMQTemplate;
     private final BatchTaskProperties properties;
+    private final StatusReaperProperties statusProperties;
     private final ThreadPoolTaskExecutor batchTaskExecutor;
 
     public BatchTaskService(
@@ -87,6 +90,23 @@ public class BatchTaskService {
             RocketMQTemplate rocketMQTemplate,
             BatchTaskProperties properties,
             @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
+        this(templateCacheService, sensitiveWordFilter, smsBillingCalculator, blacklistChecker,
+                taskCancelChecker, batchTaskStateStore, rocketMQTemplate, properties,
+                new StatusReaperProperties(), batchTaskExecutor);
+    }
+
+    @Autowired
+    public BatchTaskService(
+            TemplateCacheService templateCacheService,
+            SensitiveWordFilter sensitiveWordFilter,
+            SmsBillingCalculator smsBillingCalculator,
+            BlacklistChecker blacklistChecker,
+            TaskCancelChecker taskCancelChecker,
+            BatchTaskStateStore batchTaskStateStore,
+            RocketMQTemplate rocketMQTemplate,
+            BatchTaskProperties properties,
+            StatusReaperProperties statusProperties,
+            @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
         this.templateCacheService = templateCacheService;
         this.sensitiveWordFilter = sensitiveWordFilter;
         this.smsBillingCalculator = smsBillingCalculator;
@@ -95,6 +115,7 @@ public class BatchTaskService {
         this.batchTaskStateStore = batchTaskStateStore;
         this.rocketMQTemplate = rocketMQTemplate;
         this.properties = properties;
+        this.statusProperties = statusProperties;
         this.batchTaskExecutor = batchTaskExecutor;
     }
 
@@ -396,12 +417,18 @@ public class BatchTaskService {
             MsgTemplate template,
             List<BatchDispatchItem> items,
             BatchTaskStats stats) {
+        long ttlSeconds = (template.getTtlSeconds() != null && template.getTtlSeconds() > 0)
+                ? template.getTtlSeconds()
+                : statusProperties.getLowPriorityDefaultTtlSeconds();
+        long expireAtMillis = System.currentTimeMillis() + ttlSeconds * 1000L;
+
         BatchDispatchMessage batchMessage = BatchDispatchMessage.builder()
                 .taskId(taskId)
                 .batchNo(batchNo)
                 .templateCode(template.getTemplateCode())
                 .channelType(CHANNEL_SMS)
                 .priority(LOW_PRIORITY)
+                .expireAtMillis(expireAtMillis)
                 .items(items)
                 .build();
 

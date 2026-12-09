@@ -1,5 +1,6 @@
 package com.notifyhub.core.model.dto;
 
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -29,4 +30,8 @@ public class MessageSendReq {
 
     /** 模板占位符参数（可选） */
     private Map<String, Object> params;
+
+    /** 单次请求自定义有效发送时长（秒，可选）；优先于模板与系统默认 TTL */
+    @Min(value = 1, message = "ttlSeconds必须大于0")
+    private Integer ttlSeconds;
 }

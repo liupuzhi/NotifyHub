@@ -5,6 +5,7 @@ import com.notifyhub.mock.common.MockIdempotencyConflictException;
 import com.notifyhub.mock.common.MockVendorException;
 import com.notifyhub.mock.config.MockVendorProperties;
 import com.notifyhub.mock.mapper.VendorIdempotencyMapper;
+import com.notifyhub.mock.model.DeliveryStatus;
 import com.notifyhub.mock.model.IdempotencyStatus;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.entity.VendorIdempotency;
@@ -89,6 +90,32 @@ public class VendorIdempotencyStore {
     }
 
     /**
+     * 持久化最终投递结果（已送达 / 失败），确保中台错过异步回调后仍可通过主动查单收敛。
+     */
+    public void recordDeliveryResult(MockVendorType vendorType,
+                                     String messageId,
+                                     boolean delivered,
+                                     String failReason) {
+        if (messageId == null || !properties.getIdempotency().isEnabled()) {
+            return;
+        }
+        int targetStatus = delivered ? DeliveryStatus.DELIVERED : DeliveryStatus.FAILED;
+        String storedReason = delivered ? null : failReason;
+        int affected = mapper.markDeliveryResult(vendorType.getCode(), messageId, targetStatus, storedReason);
+        if (affected == 0) {
+            log.debug("记录投递结果未生效（可能已记录或记录不存在）: vendor={}, messageId={}, delivered={}",
+                    vendorType.getCode(), messageId, delivered);
+        }
+    }
+
+    /**
+     * 按供应商编码与 messageId 查询持久化记录，供主动查单接口使用。
+     */
+    public VendorIdempotency findByKey(MockVendorType vendorType, String messageId) {
+        return mapper.selectByKey(vendorType.getCode(), messageId);
+    }
+
+    /**
      * 发送失败时释放抢占，使同一幂等键的重试能够重新拿到发送权。
      */
     public void release(MockVendorType vendorType, String messageId) {
@@ -138,6 +165,7 @@ public class VendorIdempotencyStore {
                 .receiver(receiver)
                 .contentHash(contentHash)
                 .status(IdempotencyStatus.IN_FLIGHT)
+                .deliveryStatus(DeliveryStatus.PENDING)
                 .build();
         try {
             mapper.insert(record);

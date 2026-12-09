@@ -32,35 +32,47 @@ public class ConsumerSendBridge {
      * @param tag                日志用的渠道标识
      */
     public void dispatch(MessageDispatchTask task, int reconsumeTimes, int lastReconsumeTime, String tag) {
+        boolean exhausted = reconsumeTimes >= lastReconsumeTime;
         try {
-            boolean dispatched = dispatchExecutor.sendAndUpdate(task);
+            // 末次重试失败不退回 10，直接保留 15 并在下方一步原子更新为 40，消除 15→10→40 两步撕裂
+            boolean dispatched = dispatchExecutor.sendAndUpdate(task, !exhausted);
             if (!dispatched) {
-                log.info("{}重复投递已跳过: messageId={}", tag, task.getMessageId());
+                log.info("{}重复投递或已过期作废，已跳过: messageId={}", tag, task.getMessageId());
             }
         } catch (RuntimeException ex) {
-            handleFailure(task, ex, reconsumeTimes, lastReconsumeTime, tag);
+            handleFailure(task, ex, reconsumeTimes, exhausted, tag);
         }
     }
 
     private void handleFailure(MessageDispatchTask task, RuntimeException ex,
-                               int reconsumeTimes, int lastReconsumeTime, String tag) {
+                               int reconsumeTimes, boolean exhausted, String tag) {
         String messageId = task.getMessageId();
 
         if (!MessageDispatchExecutor.isRetryable(ex)) {
-            log.warn("{}结果未知，不再重投，等待回执确认: messageId={}, error={}",
+            log.warn("{}结果未知，不再重投，等待回执或主动反查确认: messageId={}, error={}",
                     tag, messageId, ex.getMessage());
-            dispatchExecutor.markUnknown(messageId, ex.getMessage());
+            try {
+                dispatchExecutor.markUnknown(messageId, ex.getMessage());
+            } catch (RuntimeException dbEx) {
+                log.error("[ALERT] 结果未知回写 45 失败，状态保持 15 交由扫尾兜底: messageId={}, error={}",
+                        messageId, dbEx.getMessage(), dbEx);
+            }
             return;
         }
 
-        boolean exhausted = reconsumeTimes >= lastReconsumeTime;
         log.warn("{}外发失败: messageId={}, reconsumeTimes={}, exhausted={}, error={}",
                 tag, messageId, reconsumeTimes, exhausted, ex.getMessage());
         if (exhausted) {
             int errorCode = ex instanceof BizException bizException
                     ? bizException.getCode()
                     : ErrorCode.SYSTEM_ERROR.getCode();
-            dispatchExecutor.markFailed(messageId, ex.getMessage(), errorCode);
+            try {
+                dispatchExecutor.markFailed(messageId, ex.getMessage(), errorCode);
+            } catch (RuntimeException dbEx) {
+                log.error("[ALERT] 末次重试失败后一步落库 40 异常，状态保持 15 交由扫尾兜底: "
+                                + "messageId={}, bizId={}, errorCode={}, error={}",
+                        messageId, task.getBizId(), errorCode, dbEx.getMessage(), dbEx);
+            }
             log.error("[ALERT] 重试耗尽，已标记待人工处理: messageId={}, bizId={}, templateCode={}, "
                             + "errorCode={}, reconsumeTimes={}, reason={}",
                     messageId, task.getBizId(), task.getTemplateCode(),

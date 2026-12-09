@@ -204,4 +204,58 @@ class ClaimIdempotencyTest {
         assertFalse(dispatchExecutor.sendAndUpdate(task("MSG_NOT_EXIST")));
         assertEquals(0, vendorCalls.get());
     }
+
+    @Test
+    void expiredOtpTaskShouldTransitionToFailedExpiredWithoutCallingVendor() {
+        insertAccepted("MSG_IDEM_EXPIRED", "BIZ_IDEM_EXPIRED");
+        MessageDispatchTask expired = task("MSG_IDEM_EXPIRED");
+        expired.setExpireAtMillis(System.currentTimeMillis() - 10_000L);
+
+        assertFalse(dispatchExecutor.sendAndUpdate(expired));
+        assertEquals(0, vendorCalls.get(), "过期验证码绝不得调用供应商外发");
+
+        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_EXPIRED");
+        assertEquals(MsgStatus.FAILED, record.getStatus());
+        assertEquals(ErrorCode.MESSAGE_EXPIRED.getCode(), record.getErrorCode());
+        assertEquals(0, record.getManualReview());
+    }
+
+    @Test
+    void lastRetryFailureShouldTransitionDirectlyFrom15To40WithoutRevertingTo10() {
+        insertAccepted("MSG_IDEM_LAST", "BIZ_IDEM_LAST");
+        ChannelSender failing = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(failing);
+        when(failing.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "HTTP 500"));
+
+        ConsumerSendBridge bridge = new ConsumerSendBridge(dispatchExecutor);
+        // reconsumeTimes=2 == lastReconsumeTime=2，末次重试直接 15 → 40 一步收敛且不抛异常
+        bridge.dispatch(task("MSG_IDEM_LAST"), 2, 2, "高优短信");
+
+        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_LAST");
+        assertEquals(MsgStatus.FAILED, record.getStatus());
+        assertEquals(ErrorCode.VENDOR_REJECTED.getCode(), record.getErrorCode());
+        assertEquals(1, record.getManualReview());
+    }
+
+    @Test
+    void emailChannelWithoutCallbackShouldDirectlyLandOnDelivered30() {
+        insertAccepted("MSG_IDEM_EMAIL", "BIZ_IDEM_EMAIL");
+        ChannelSender emailSender = mock(ChannelSender.class);
+        when(channelRouter.route("EMAIL")).thenReturn(emailSender);
+        when(emailSender.send(any())).thenReturn(ChannelSendResult.delivered("EMAIL_MOCK", "EM_001"));
+
+        MessageDispatchTask emailTask = MessageDispatchTask.builder()
+                .messageId("MSG_IDEM_EMAIL")
+                .channelType("EMAIL")
+                .receiver("alice@example.com")
+                .renderedContent("欢迎注册")
+                .build();
+
+        assertTrue(dispatchExecutor.sendAndUpdate(emailTask));
+
+        MsgRecord record = msgRecordMapper.selectByMessageId("MSG_IDEM_EMAIL");
+        assertEquals(MsgStatus.DELIVERED, record.getStatus(), "无异步回执的邮件渠道成功后应直接落 30 已送达");
+        assertEquals("EMAIL_MOCK", record.getVendorCode());
+        assertEquals("EM_001", record.getVendorMsgId());
+    }
 }

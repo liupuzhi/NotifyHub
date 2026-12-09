@@ -33,6 +33,12 @@ public class MsgRecord {
     /** 模板编码 */
     private String templateCode;
 
+    /** 渠道类型快照: SMS / EMAIL */
+    private String channelType;
+
+    /** 优先级快照: 1-高优 2-低优 */
+    private Integer priority;
+
     /** 接收人(手机号/邮箱) */
     private String receiver;
 
@@ -56,6 +62,18 @@ public class MsgRecord {
 
     /** 是否需要人工介入: 1-是 0-否 */
     private Integer manualReview;
+
+    /** 最晚可发送截止时间，超时未发出直接作废不再重发 */
+    private LocalDateTime expireTime;
+
+    /** status=10 扫尾补偿重投次数 */
+    private Integer requeueCount;
+
+    /** 主动反查供应商送达结果次数 */
+    private Integer queryCount;
+
+    /** 下次主动反查时间（阶梯退避） */
+    private LocalDateTime nextQueryTime;
 
     /** 创建时间 */
     private LocalDateTime createTime;

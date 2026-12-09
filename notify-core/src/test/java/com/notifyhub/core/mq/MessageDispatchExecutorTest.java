@@ -155,4 +155,51 @@ class MessageDispatchExecutorTest {
         assertEquals(40, MsgStatus.FAILED);
         assertEquals(45, MsgStatus.UNKNOWN);
     }
+
+    @Test
+    void shouldDropExpiredTaskBeforeCallingVendor() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+
+        MessageDispatchTask expiredTask = task("MSG_EXPIRED");
+        expiredTask.setExpireAtMillis(System.currentTimeMillis() - 5_000L);
+
+        boolean dispatched = dispatchExecutor.sendAndUpdate(expiredTask, true);
+
+        assertFalse(dispatched);
+        verify(sender, never()).send(any());
+        // 仅执行一次 10 → 40 过期作废更新，未触发抢占和外发
+        verify(msgRecordMapper, org.mockito.Mockito.times(1)).update(any(), any());
+    }
+
+    @Test
+    void shouldNotReleaseClaimOnLastRetrySoExhaustedTransitions15To40Atomically() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "HTTP 500"));
+
+        assertThrows(BizException.class, () -> dispatchExecutor.sendAndUpdate(task("MSG_LAST"), false));
+
+        // 仅执行一次 10 → 15 抢占，不再执行 releaseClaim(15 → 10)
+        verify(msgRecordMapper, org.mockito.Mockito.times(1)).update(any(), any());
+    }
+
+    @Test
+    void shouldSwallowDbExceptionOnLastRetryMarkFailedSoRecordStaysSafelyIn15() {
+        // 第 1 次 update 为 10→15 抢占成功；第 2 次 update 为末次失败 15→40 落库遇 DB 闪断
+        when(msgRecordMapper.update(any(), any()))
+                .thenReturn(1)
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("db blip during markFailed"));
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenThrow(new BizException(ErrorCode.VENDOR_REJECTED, "HTTP 500"));
+
+        ConsumerSendBridge bridge = new ConsumerSendBridge(dispatchExecutor);
+        // 末次重试 markFailed 遇 DB 闪断不得向外抛异常进 %DLQ%，也不释放回 10，保持 15 由扫尾兜底
+        bridge.dispatch(task("MSG_LAST_DB_ERR"), 2, 2, "高优短信");
+
+        verify(msgRecordMapper, org.mockito.Mockito.times(2)).update(any(), any());
+    }
 }

@@ -38,6 +38,8 @@ notify:
   vendor:
     vendor-a-url: http://localhost:8081/mock/vendor-a/send
     vendor-b-url: http://localhost:8081/mock/vendor-b/send
+    vendor-a-query-url: http://localhost:8081/mock/vendor-a/messages/{messageId}
+    vendor-b-query-url: http://localhost:8081/mock/vendor-b/messages/{messageId}
     connect-timeout-ms: 2000
     read-timeout-ms: 5000
   sms:
@@ -58,9 +60,20 @@ notify:
   mq:
     consumers-enabled: true
   status:
-    unknown-timeout-seconds: 120
+    accepted-timeout-seconds: 300
+    max-accepted-requeue-count: 3
     sending-timeout-seconds: 60
+    vendor-accepted-timeout-seconds: 180
+    max-vendor-query-attempts: 5
+    vendor-query-backoff-seconds: [60, 300, 900, 1800, 3600]
+    unknown-timeout-seconds: 120
+    tx-check-rollback-grace-seconds: 30
+    high-priority-default-ttl-seconds: 60
+    low-priority-default-ttl-seconds: 7200
+    email-default-ttl-seconds: 7200
+    batch-size: 500
     reap-interval-ms: 60000
+    vendor-query-enabled: true
   batch:
     chunk-size: 500
     core-pool-size: 2

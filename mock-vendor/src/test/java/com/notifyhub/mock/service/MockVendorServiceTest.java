@@ -2,14 +2,18 @@ package com.notifyhub.mock.service;
 
 import com.notifyhub.mock.common.MockVendorException;
 import com.notifyhub.mock.config.MockVendorProperties;
+import com.notifyhub.mock.model.DeliveryStatus;
+import com.notifyhub.mock.model.IdempotencyStatus;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
+import com.notifyhub.mock.model.dto.MockQueryResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
 import com.notifyhub.mock.model.dto.VendorStatusResp;
+import com.notifyhub.mock.model.entity.VendorIdempotency;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -276,5 +280,50 @@ class MockVendorServiceTest {
                 MockConfigReq.builder().vendorCode("VENDOR_A").callbackFailRate(-0.1).build()));
 
         assertEquals(initial, mockVendorService.getState(MockVendorType.VENDOR_A).getConfig());
+    }
+
+    @Test
+    void shouldNotReleaseIdempotencyLockWhenMarkSucceededThrowsAfterAccept() {
+        org.mockito.Mockito.doThrow(new RuntimeException("db timeout"))
+                .when(idempotencyStore).markSucceeded(eq(MockVendorType.VENDOR_A), eq("MSG_DB_ERR"), any());
+
+        MockSendResp resp = mockVendorService.send(MockVendorType.VENDOR_A,
+                new MockSendReq("MSG_DB_ERR", "13800138000", "验证码：999999"));
+
+        assertNotNull(resp.getVendorMsgId());
+        verify(idempotencyStore, never()).release(any(), any());
+        verify(callbackDispatcher).scheduleCallback(any(), eq("MSG_DB_ERR"), eq(resp.getVendorMsgId()), any());
+    }
+
+    @Test
+    void shouldMapQueryStatusForNotFoundPendingDeliveredAndFailed() {
+        when(idempotencyStore.findByKey(MockVendorType.VENDOR_A, "MSG_Q_MISS")).thenReturn(null);
+        MockQueryResp missing = mockVendorService.queryStatus(MockVendorType.VENDOR_A, "MSG_Q_MISS");
+        assertEquals(DeliveryStatus.CODE_NOT_FOUND, missing.getDeliveryStatus());
+        assertNull(missing.getVendorMsgId());
+
+        when(idempotencyStore.findByKey(MockVendorType.VENDOR_A, "MSG_Q_INFLIGHT"))
+                .thenReturn(VendorIdempotency.builder()
+                        .vendorCode("VENDOR_A").messageId("MSG_Q_INFLIGHT")
+                        .status(IdempotencyStatus.IN_FLIGHT).deliveryStatus(DeliveryStatus.PENDING).build());
+        assertEquals(DeliveryStatus.CODE_PENDING,
+                mockVendorService.queryStatus(MockVendorType.VENDOR_A, "MSG_Q_INFLIGHT").getDeliveryStatus());
+
+        when(idempotencyStore.findByKey(MockVendorType.VENDOR_A, "MSG_Q_DELIVERED"))
+                .thenReturn(VendorIdempotency.builder()
+                        .vendorCode("VENDOR_A").messageId("MSG_Q_DELIVERED").vendorMsgId("VA_Q_1")
+                        .status(IdempotencyStatus.SUCCEEDED).deliveryStatus(DeliveryStatus.DELIVERED).build());
+        MockQueryResp delivered = mockVendorService.queryStatus(MockVendorType.VENDOR_A, "MSG_Q_DELIVERED");
+        assertEquals(DeliveryStatus.CODE_DELIVERED, delivered.getDeliveryStatus());
+        assertEquals("VA_Q_1", delivered.getVendorMsgId());
+
+        when(idempotencyStore.findByKey(MockVendorType.VENDOR_A, "MSG_Q_FAILED"))
+                .thenReturn(VendorIdempotency.builder()
+                        .vendorCode("VENDOR_A").messageId("MSG_Q_FAILED").vendorMsgId("VA_Q_2")
+                        .status(IdempotencyStatus.SUCCEEDED).deliveryStatus(DeliveryStatus.FAILED)
+                        .failReason("号码停机").build());
+        MockQueryResp failed = mockVendorService.queryStatus(MockVendorType.VENDOR_A, "MSG_Q_FAILED");
+        assertEquals(DeliveryStatus.CODE_FAILED, failed.getDeliveryStatus());
+        assertEquals("号码停机", failed.getFailReason());
     }
 }

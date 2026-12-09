@@ -55,8 +55,15 @@ public class TransactionalMessageSender {
             case ROLLBACK_MESSAGE:
                 throw rollbackException(task);
             default:
-                if (msgRecordMapper.selectByMessageId(messageId) != null) {
-                    log.warn("本地事务状态未知但流水已落库，按成功处理: messageId={}", messageId);
+                boolean persisted = false;
+                try {
+                    persisted = msgRecordMapper.selectByMessageId(messageId) != null;
+                } catch (RuntimeException ex) {
+                    log.error("本地事务状态未知且补查流水失败: messageId={}, error={}", messageId, ex.getMessage(), ex);
+                    throw new BizException(ErrorCode.SYSTEM_ERROR, "消息投递事务状态未知");
+                }
+                if (persisted) {
+                    log.warn("本地事务状态未知但流水已落库，按成功处理（半消息由事务回查提交）: messageId={}", messageId);
                     return;
                 }
                 log.error("本地事务状态未知且流水未落库: messageId={}", messageId);

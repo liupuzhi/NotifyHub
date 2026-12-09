@@ -14,6 +14,9 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class MockCallbackReq {
 
+    /** 供应商编码: VENDOR_A / VENDOR_B */
+    private String vendorCode;
+
     /** 中台全局唯一消息 ID */
     private String messageId;
 

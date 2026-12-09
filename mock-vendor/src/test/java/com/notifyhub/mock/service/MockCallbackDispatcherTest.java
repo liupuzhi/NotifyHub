@@ -7,6 +7,7 @@ import com.notifyhub.mock.model.VendorRuntimeState;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,6 +37,7 @@ class MockCallbackDispatcherTest {
     private MockRestServiceServer mockServer;
     private ScheduledExecutorService scheduler;
     private ExecutorService executor;
+    private VendorIdempotencyStore idempotencyStore;
     private AtomicReference<Double> randomValue;
     private MockCallbackDispatcher dispatcher;
     private VendorRuntimeState state;
@@ -49,6 +51,7 @@ class MockCallbackDispatcherTest {
         mockServer = MockRestServiceServer.bindTo(builder).build();
         scheduler = Executors.newSingleThreadScheduledExecutor();
         executor = Executors.newSingleThreadExecutor();
+        idempotencyStore = Mockito.mock(VendorIdempotencyStore.class);
         randomValue = new AtomicReference<>(0.5);
 
         dispatcher = new MockCallbackDispatcher(
@@ -56,6 +59,7 @@ class MockCallbackDispatcherTest {
                 builder.build(),
                 scheduler,
                 executor,
+                idempotencyStore,
                 randomValue::get
         );
         state = new VendorRuntimeState(
@@ -74,6 +78,7 @@ class MockCallbackDispatcherTest {
     void shouldSendDeliveredCallbackWhenCallbackFailRateNotTriggered() {
         mockServer.expect(requestTo(CALLBACK_URL))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_A"))
                 .andExpect(jsonPath("$.messageId").value("MSG_CB_OK"))
                 .andExpect(jsonPath("$.vendorMsgId").value("VA_1001"))
                 .andExpect(jsonPath("$.delivered").value(true))
@@ -83,6 +88,7 @@ class MockCallbackDispatcherTest {
         dispatcher.sendCallback(state, "MSG_CB_OK", "VA_1001", 0.0);
 
         mockServer.verify();
+        Mockito.verify(idempotencyStore).recordDeliveryResult(MockVendorType.VENDOR_A, "MSG_CB_OK", true, null);
         assertEquals(1, state.getCallbackDeliveredCount());
         assertEquals(0, state.getCallbackUndeliveredCount());
         assertEquals(0, state.getCallbackErrorCount());
@@ -115,6 +121,8 @@ class MockCallbackDispatcherTest {
         dispatcher.sendCallback(state, "MSG_CB_ERR", "VA_1003", 0.0);
 
         mockServer.verify();
+        // 即使 HTTP 推送失败（中台宕机），投递终态也已先落盘，保证中台恢复后可通过主动查单收敛
+        Mockito.verify(idempotencyStore).recordDeliveryResult(MockVendorType.VENDOR_A, "MSG_CB_ERR", true, null);
         assertEquals(0, state.getCallbackDeliveredCount());
         assertEquals(1, state.getCallbackErrorCount());
     }

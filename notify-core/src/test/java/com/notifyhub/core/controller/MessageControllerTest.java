@@ -106,6 +106,9 @@ class MessageControllerTest {
         assertNotNull(record);
         assertEquals(messageId, record.getMessageId());
         assertEquals("SMS_LOGIN_OTP", record.getTemplateCode());
+        assertEquals("SMS", record.getChannelType());
+        assertEquals(1, record.getPriority());
+        assertNotNull(record.getExpireTime());
         assertEquals("13800138000", record.getReceiver());
         assertEquals("您的登录验证码是 884512，5分钟内有效。", record.getRenderedContent());
         assertEquals(MsgStatus.ACCEPTED, record.getStatus());

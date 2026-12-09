@@ -3,14 +3,18 @@ package com.notifyhub.mock.service;
 import com.notifyhub.mock.common.MockVendorException;
 import com.notifyhub.mock.common.ProbabilityHelper;
 import com.notifyhub.mock.config.MockVendorProperties;
+import com.notifyhub.mock.model.DeliveryStatus;
+import com.notifyhub.mock.model.IdempotencyStatus;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
+import com.notifyhub.mock.model.dto.MockQueryResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
 import com.notifyhub.mock.model.dto.VendorStatusResp;
+import com.notifyhub.mock.model.entity.VendorIdempotency;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -86,21 +90,39 @@ public class MockVendorService {
             return new MockSendResp(duplicate.vendorMsgId());
         }
 
+        VendorConfigSnapshot config = state.getConfig();
+        String vendorMsgId;
         try {
-            MockSendResp resp = doSend(vendorType, state, req);
-            idempotencyStore.markSucceeded(vendorType, messageId, resp.getVendorMsgId());
-            return resp;
+            vendorMsgId = acceptRequest(vendorType, state, config);
         } catch (RuntimeException ex) {
             idempotencyStore.release(vendorType, messageId);
             throw ex;
         }
+
+        // 先落盘 SUCCEEDED 再调度异步回调，消除 callbackDelay=0 时写投递结果竞态，且受理后不再释放幂等锁
+        try {
+            idempotencyStore.markSucceeded(vendorType, messageId, vendorMsgId);
+        } catch (RuntimeException ex) {
+            log.error("[ALERT] 供应商已受理但回写幂等记录失败，保留 IN_FLIGHT 不释放防重复发送: "
+                            + "vendor={}, messageId={}, vendorMsgId={}, error={}",
+                    vendorType.getCode(), messageId, vendorMsgId, ex.getMessage(), ex);
+        }
+        callbackDispatcher.scheduleCallback(state, messageId, vendorMsgId, config);
+        return new MockSendResp(vendorMsgId);
     }
 
     /**
-     * 执行一次真实的供应商受理流程：延迟注入、故障注入、生成流水号并调度异步回执。
+     * 无幂等模式下执行一次真实的供应商受理流程：延迟注入、故障注入、生成流水号并调度异步回执。
      */
     private MockSendResp doSend(MockVendorType vendorType, VendorRuntimeState state, MockSendReq req) {
         VendorConfigSnapshot config = state.getConfig();
+        String vendorMsgId = acceptRequest(vendorType, state, config);
+        String messageId = trimToNull(req != null ? req.getMessageId() : null);
+        callbackDispatcher.scheduleCallback(state, messageId, vendorMsgId, config);
+        return new MockSendResp(vendorMsgId);
+    }
+
+    private String acceptRequest(MockVendorType vendorType, VendorRuntimeState state, VendorConfigSnapshot config) {
         simulateDelay(vendorType, state, config.delayMs());
 
         if (ProbabilityHelper.shouldTrigger(config.failRate(), randomSupplier)) {
@@ -110,11 +132,40 @@ public class MockVendorService {
         }
 
         state.incrementAcceptedCount();
-        String vendorMsgId = generateVendorMsgId(vendorType);
-        String messageId = trimToNull(req != null ? req.getMessageId() : null);
-        callbackDispatcher.scheduleCallback(state, messageId, vendorMsgId, config);
+        return generateVendorMsgId(vendorType);
+    }
 
-        return new MockSendResp(vendorMsgId);
+    /**
+     * 按供应商编码与中台 messageId 查询投递状态，供 notify-core 错过异步回调时主动对账。
+     */
+    public MockQueryResp queryStatus(MockVendorType vendorType, String messageId) {
+        String normalizedId = trimToNull(messageId);
+        if (normalizedId == null) {
+            throw new IllegalArgumentException("messageId不能为空");
+        }
+        VendorIdempotency record = idempotencyStore.findByKey(vendorType, normalizedId);
+        if (record == null) {
+            return MockQueryResp.builder()
+                    .vendorCode(vendorType.getCode())
+                    .messageId(normalizedId)
+                    .deliveryStatus(DeliveryStatus.CODE_NOT_FOUND)
+                    .build();
+        }
+        if (record.getStatus() == null || record.getStatus() == IdempotencyStatus.IN_FLIGHT) {
+            return MockQueryResp.builder()
+                    .vendorCode(vendorType.getCode())
+                    .messageId(normalizedId)
+                    .vendorMsgId(record.getVendorMsgId())
+                    .deliveryStatus(DeliveryStatus.CODE_PENDING)
+                    .build();
+        }
+        return MockQueryResp.builder()
+                .vendorCode(vendorType.getCode())
+                .messageId(normalizedId)
+                .vendorMsgId(record.getVendorMsgId())
+                .deliveryStatus(DeliveryStatus.toCode(record.getDeliveryStatus()))
+                .failReason(record.getFailReason())
+                .build();
     }
 
     /**

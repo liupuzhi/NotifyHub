@@ -212,6 +212,25 @@ class VendorIdempotencyStoreTest {
         assertEquals(0, countRows(agedId));
     }
 
+    @Test
+    void recordDeliveryResultShouldPersistAndProtectOneWayTransition() {
+        String messageId = PREFIX + "DELIVERY_RESULT";
+        store.tryClaim(MockVendorType.VENDOR_A, messageId, "13800138000", hash("投递结果持久化"));
+        store.markSucceeded(MockVendorType.VENDOR_A, messageId, "VA_DR_1");
+
+        VendorIdempotency initial = store.findByKey(MockVendorType.VENDOR_A, messageId);
+        assertEquals(com.notifyhub.mock.model.DeliveryStatus.PENDING, initial.getDeliveryStatus());
+
+        store.recordDeliveryResult(MockVendorType.VENDOR_A, messageId, true, null);
+        VendorIdempotency delivered = store.findByKey(MockVendorType.VENDOR_A, messageId);
+        assertEquals(com.notifyhub.mock.model.DeliveryStatus.DELIVERED, delivered.getDeliveryStatus());
+
+        // 单向保护：已送达不得被后续失败覆盖
+        store.recordDeliveryResult(MockVendorType.VENDOR_A, messageId, false, "晚到的失败");
+        VendorIdempotency after = store.findByKey(MockVendorType.VENDOR_A, messageId);
+        assertEquals(com.notifyhub.mock.model.DeliveryStatus.DELIVERED, after.getDeliveryStatus());
+    }
+
     private long countRows(String messageId) {
         return mapper.selectCount(com.baomidou.mybatisplus.core.toolkit.Wrappers.<VendorIdempotency>lambdaQuery()
                 .eq(VendorIdempotency::getMessageId, messageId));

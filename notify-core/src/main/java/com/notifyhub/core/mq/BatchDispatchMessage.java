@@ -34,6 +34,9 @@ public class BatchDispatchMessage {
     /** 优先级（群发强制走低优 2，避免挤占高优验证码链路） */
     private Integer priority;
 
+    /** 本批消息最晚可发送截止时间戳（毫秒） */
+    private Long expireAtMillis;
+
     /** 本批消息明细列表 */
     private List<BatchDispatchItem> items;
 

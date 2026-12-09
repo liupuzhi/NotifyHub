@@ -274,6 +274,68 @@ class CallbackControllerTest {
         assertNull(updated.getFailReason());
     }
 
+    @Test
+    void shouldNotOverwriteDelivered30WithLateFailureCallback() throws Exception {
+        insertRecord("MSG_CB_FINAL", "BIZ_CB_FINAL", "VA_CB_FINAL", MsgStatus.DELIVERED);
+
+        String lateFailureBody = """
+                {
+                  "vendorCode": "VENDOR_A",
+                  "messageId": "MSG_CB_FINAL",
+                  "vendorMsgId": "VA_CB_FINAL",
+                  "delivered": false,
+                  "failReason": "迟到的乱序失败回调"
+                }
+                """;
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(lateFailureBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        MsgRecord after = msgRecordMapper.selectByMessageId("MSG_CB_FINAL");
+        assertEquals(MsgStatus.DELIVERED, after.getStatus(), "终态 30 已送达绝不得被晚到的失败回执覆盖");
+        assertNull(after.getFailReason());
+    }
+
+    @Test
+    void shouldClearErrorCodeAndBackfillVendorCodeOnDeliveryConfirmation() throws Exception {
+        msgRecordMapper.insert(MsgRecord.builder()
+                .messageId("MSG_CB_BACKFILL")
+                .bizId("BIZ_CB_BACKFILL")
+                .templateCode("SMS_LOGIN_OTP")
+                .channelType("SMS")
+                .priority(1)
+                .receiver("13800138000")
+                .renderedContent("验证码 123456")
+                .status(MsgStatus.UNKNOWN)
+                .errorCode(ErrorCode.VENDOR_TIMEOUT.getCode())
+                .failReason("读超时")
+                .manualReview(1)
+                .build());
+
+        String body = """
+                {
+                  "vendorCode": "VENDOR_A",
+                  "messageId": "MSG_CB_BACKFILL",
+                  "vendorMsgId": "VA_BACKFILL_1",
+                  "delivered": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        MsgRecord updated = msgRecordMapper.selectByMessageId("MSG_CB_BACKFILL");
+        assertEquals(MsgStatus.DELIVERED, updated.getStatus());
+        assertEquals("VENDOR_A", updated.getVendorCode());
+        assertEquals("VA_BACKFILL_1", updated.getVendorMsgId());
+        assertNull(updated.getErrorCode());
+        assertNull(updated.getFailReason());
+        assertEquals(0, updated.getManualReview());
+    }
+
     private void insertRecord(String messageId, String bizId, String vendorMsgId, int status) {
         msgRecordMapper.insert(MsgRecord.builder()
                 .messageId(messageId)

@@ -46,6 +46,7 @@ public class TemplateService {
                 .templateCode(templateCode)
                 .channelType(req.getChannelType())
                 .priority(req.getPriority())
+                .ttlSeconds(req.getTtlSeconds())
                 .content(req.getContent())
                 .status(req.getStatus() != null ? req.getStatus() : DEFAULT_ENABLED_STATUS)
                 .build();
@@ -66,6 +67,7 @@ public class TemplateService {
     public MsgTemplate updateTemplate(String templateCode, TemplateUpdateReq req) {
         if (req.getChannelType() == null
                 && req.getPriority() == null
+                && req.getTtlSeconds() == null
                 && req.getContent() == null
                 && req.getStatus() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "至少提供一个需要修改的字段");
@@ -81,6 +83,7 @@ public class TemplateService {
                 .id(existing.getId())
                 .channelType(req.getChannelType())
                 .priority(req.getPriority())
+                .ttlSeconds(req.getTtlSeconds())
                 .content(req.getContent())
                 .status(req.getStatus())
                 .build();

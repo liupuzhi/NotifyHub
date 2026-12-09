@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -445,5 +446,89 @@ class MockVendorControllerTest {
                         .content("{\"vendorCode\":\"VENDOR_B\",\"delayMs\":-5}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").isNotEmpty());
+    }
+
+    @Test
+    void shouldExposeActiveQueryApiAcrossNotFoundPendingDeliveredAndFailed() throws Exception {
+        // 1. 未知单号返回 NOT_FOUND
+        mockMvc.perform(get("/mock/vendor-a/messages/{messageId}", "MSG_QUERY_NONE"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_A"))
+                .andExpect(jsonPath("$.deliveryStatus").value("NOT_FOUND"));
+
+        // 2. 回调尚未触发时查询返回 PENDING
+        mockVendorService.getState(MockVendorType.VENDOR_A)
+                .updateConfig(new VendorConfigSnapshot(0L, 0.0, 5000L, 0.0));
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_QUERY_PENDING",
+                                  "receiver": "13800138000",
+                                  "content": "延迟回调查询测试"
+                                }
+                                """))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/mock/vendor-a/messages/{messageId}", "MSG_QUERY_PENDING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliveryStatus").value("PENDING"))
+                .andExpect(jsonPath("$.vendorMsgId").isNotEmpty());
+
+        // 3. 回调送达后查询返回 DELIVERED
+        mockVendorService.getState(MockVendorType.VENDOR_A)
+                .updateConfig(new VendorConfigSnapshot(0L, 0.0, 10L, 0.0));
+        mockMvc.perform(post("/mock/vendor-a/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_QUERY_OK",
+                                  "receiver": "13800138000",
+                                  "content": "送达查单测试"
+                                }
+                                """))
+                .andExpect(status().isOk());
+        assertNotNull(awaitCallbackFor("MSG_QUERY_OK"));
+
+        mockMvc.perform(get("/mock/vendor-a/messages/{messageId}", "MSG_QUERY_OK"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliveryStatus").value("DELIVERED"))
+                .andExpect(jsonPath("$.vendorMsgId").isNotEmpty());
+
+        // 4. 投递失败后 VENDOR_B 查询返回 FAILED 及原因
+        mockVendorService.getState(MockVendorType.VENDOR_B)
+                .updateConfig(new VendorConfigSnapshot(0L, 0.0, 10L, 1.0));
+        mockMvc.perform(post("/mock/vendor-b/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_QUERY_FAIL_B",
+                                  "receiver": "13800138000",
+                                  "content": "失败查单测试"
+                                }
+                                """))
+                .andExpect(status().isOk());
+        assertNotNull(awaitCallbackFor("MSG_QUERY_FAIL_B"));
+
+        mockMvc.perform(get("/mock/vendor-b/messages/{messageId}", "MSG_QUERY_FAIL_B"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_B"))
+                .andExpect(jsonPath("$.deliveryStatus").value("FAILED"))
+                .andExpect(jsonPath("$.failReason").isNotEmpty());
+    }
+
+    private String awaitCallbackFor(String expectedMessageId) throws Exception {
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline) {
+            long remaining = Math.max(1L, deadline - System.currentTimeMillis());
+            String callbackBody = receivedCallbacks.poll(remaining, TimeUnit.MILLISECONDS);
+            if (callbackBody == null) {
+                return null;
+            }
+            if (expectedMessageId.equals(objectMapper.readTree(callbackBody).path("messageId").asText())) {
+                return callbackBody;
+            }
+        }
+        return null;
     }
 }

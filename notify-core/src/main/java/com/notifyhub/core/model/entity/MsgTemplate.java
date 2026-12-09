@@ -33,6 +33,9 @@ public class MsgTemplate {
     /** 优先级: 1-高优 2-低优 */
     private Integer priority;
 
+    /** 消息有效发送时长（秒），超时未发出直接作废不再补发；为空按渠道/优先级取默认值 */
+    private Integer ttlSeconds;
+
     /** 模板正文，支持 ${key} 占位符 */
     private String content;
 

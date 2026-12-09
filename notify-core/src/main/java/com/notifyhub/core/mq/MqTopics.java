@@ -26,6 +26,19 @@ public final class MqTopics {
     /** 低优短信批消息投递目的地（Topic:Tag 格式） */
     public static final String SMS_LOW_BATCH_DESTINATION = SMS_LOW + ":" + TAG_BATCH;
 
+    private static final String CHANNEL_EMAIL = "EMAIL";
+    private static final int HIGH_PRIORITY = 1;
+
     private MqTopics() {
+    }
+
+    /**
+     * 按渠道与优先级路由到物理隔离的投递主题，供入口投递与扫尾补偿共用。
+     */
+    public static String resolveTopic(String channelType, Integer priority) {
+        if (CHANNEL_EMAIL.equals(channelType)) {
+            return EMAIL;
+        }
+        return Integer.valueOf(HIGH_PRIORITY).equals(priority) ? SMS_HIGH : SMS_LOW;
     }
 }

@@ -3,6 +3,7 @@ package com.notifyhub.core.client;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.config.VendorProperties;
+import com.notifyhub.core.model.dto.VendorDeliveryQueryResp;
 import com.notifyhub.core.model.dto.VendorSendReq;
 import com.notifyhub.core.model.dto.VendorSendResp;
 import lombok.RequiredArgsConstructor;
@@ -82,6 +83,41 @@ public class VendorClient {
             log.warn("调用VENDOR_A失败，结果未知: messageId={}, error={}", messageId, ex.getMessage());
             throw new BizException(ErrorCode.VENDOR_TIMEOUT,
                     "调用VENDOR_A失败，结果未知: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * 主动向外部供应商查询指定消息的投递终态，供中台错过异步回调时对账收敛。
+     *
+     * @param vendorCode 供应商编码（为空时默认查询主通道 VENDOR_A）
+     * @param messageId  中台全局唯一消息 ID
+     * @return 查单响应；查单地址未配置、网络不可达或协议异常时返回 {@code null}，由上层按退避/兜底处理
+     */
+    public VendorDeliveryQueryResp queryDeliveryStatus(String vendorCode, String messageId) {
+        String effectiveVendor = StringUtils.hasText(vendorCode) ? vendorCode.trim() : VENDOR_A_CODE;
+        String queryUrl = vendorProperties.resolveQueryUrl(effectiveVendor);
+        if (!StringUtils.hasText(queryUrl)) {
+            log.warn("未配置供应商主动查单地址: vendorCode={}, messageId={}", effectiveVendor, messageId);
+            return null;
+        }
+        try {
+            VendorDeliveryQueryResp resp = vendorRestClient.get()
+                    .uri(queryUrl, messageId)
+                    .retrieve()
+                    .body(VendorDeliveryQueryResp.class);
+            if (resp == null || !StringUtils.hasText(resp.getDeliveryStatus())) {
+                log.warn("主动查单响应缺少有效 deliveryStatus: vendorCode={}, messageId={}, resp={}",
+                        effectiveVendor, messageId, resp);
+                return null;
+            }
+            if (!StringUtils.hasText(resp.getVendorCode())) {
+                resp.setVendorCode(effectiveVendor);
+            }
+            return resp;
+        } catch (RestClientException ex) {
+            log.warn("主动向供应商查单失败，将留待下次退避或兜底处理: vendorCode={}, messageId={}, error={}",
+                    effectiveVendor, messageId, ex.getMessage());
+            return null;
         }
     }
 

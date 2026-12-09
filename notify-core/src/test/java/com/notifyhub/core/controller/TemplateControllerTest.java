@@ -220,4 +220,32 @@ class TemplateControllerTest {
         assertEquals("多级缓存热更新文案：${code}", after.getContent());
         assertTrue(templateCacheService.isCachedLocally("SMS_LOGIN_OTP"));
     }
+
+    @Test
+    void shouldCreateAndUpdateTemplateWithTtlSeconds() throws Exception {
+        String createBody = """
+                {
+                  "templateCode": "SMS_PROMO_TEST",
+                  "channelType": "SMS",
+                  "priority": 1,
+                  "ttlSeconds": 45,
+                  "content": "您的交易验证码为 ${code}"
+                }
+                """;
+        mockMvc.perform(post("/api/v1/templates")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.ttlSeconds").value(45));
+
+        mockMvc.perform(put("/api/v1/templates/SMS_PROMO_TEST")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ttlSeconds\": 90}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.ttlSeconds").value(90));
+
+        assertEquals(90, msgTemplateMapper.selectByTemplateCode("SMS_PROMO_TEST").getTtlSeconds());
+    }
 }

@@ -39,4 +39,8 @@ public class TemplateCreateReq {
     @Min(value = 0, message = "status仅支持0(停用)或1(启用)")
     @Max(value = 1, message = "status仅支持0(停用)或1(启用)")
     private Integer status;
+
+    /** 消息有效发送时长（秒，可选，最小 1 秒），为空时按渠道与优先级使用默认 TTL */
+    @Min(value = 1, message = "ttlSeconds必须大于0")
+    private Integer ttlSeconds;
 }

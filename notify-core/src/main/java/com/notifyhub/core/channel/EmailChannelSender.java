@@ -26,6 +26,7 @@ public class EmailChannelSender implements ChannelSender {
         log.info("邮件发送(模拟): messageId={}, receiver={}, content={}",
                 task.getMessageId(), task.getReceiver(), task.getRenderedContent());
         String vendorMsgId = "EM_" + UUID.randomUUID().toString().replace("-", "");
-        return ChannelSendResult.of(EMAIL_VENDOR_CODE, vendorMsgId);
+        // 邮件渠道无外部异步送达回执，外发成功后直接视为终态送达(30)，避免滞留 20
+        return ChannelSendResult.delivered(EMAIL_VENDOR_CODE, vendorMsgId);
     }
 }

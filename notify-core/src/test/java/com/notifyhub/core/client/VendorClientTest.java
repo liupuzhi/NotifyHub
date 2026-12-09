@@ -3,6 +3,7 @@ package com.notifyhub.core.client;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.config.VendorProperties;
+import com.notifyhub.core.model.dto.VendorDeliveryQueryResp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -138,5 +139,29 @@ class VendorClientTest {
 
         ResourceAccessException unknownEx = new ResourceAccessException("unknown");
         assertFalse(vendorClient.isDefinitelyNotSent(unknownEx), "无法识别时保守判为可能已送达");
+    }
+
+    @Test
+    void shouldQueryDeliveryStatusAndDegradeToNullOnHttpError() {
+        mockServer.expect(requestTo("http://localhost:8081/mock/vendor-a/messages/MSG_Q_1"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {
+                          "vendorCode": "VENDOR_A",
+                          "messageId": "MSG_Q_1",
+                          "vendorMsgId": "VA_Q_1",
+                          "deliveryStatus": "DELIVERED"
+                        }
+                        """, MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo("http://localhost:8081/mock/vendor-a/messages/MSG_Q_ERR"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        VendorDeliveryQueryResp resp = vendorClient.queryDeliveryStatus("VENDOR_A", "MSG_Q_1");
+        assertEquals(VendorDeliveryQueryResp.STATUS_DELIVERED, resp.getDeliveryStatus());
+        assertEquals("VA_Q_1", resp.getVendorMsgId());
+
+        assertEquals(null, vendorClient.queryDeliveryStatus("VENDOR_A", "MSG_Q_ERR"));
+        mockServer.verify();
     }
 }

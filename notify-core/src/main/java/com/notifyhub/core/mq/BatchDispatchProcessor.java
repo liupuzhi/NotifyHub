@@ -72,6 +72,7 @@ public class BatchDispatchProcessor {
                     .priority(batch.getPriority())
                     .receiver(item.getReceiver())
                     .renderedContent(item.getRenderedContent())
+                    .expireAtMillis(batch.getExpireAtMillis())
                     .build();
             sendBridge.dispatch(singleTask, reconsumeTimes, lastReconsumeTime, "低优群发短信");
             processed++;
@@ -86,9 +87,12 @@ public class BatchDispatchProcessor {
                 .messageId(item.getMessageId())
                 .bizId(item.getBizId())
                 .templateCode(batch.getTemplateCode())
+                .channelType(batch.getChannelType())
+                .priority(batch.getPriority())
                 .receiver(item.getReceiver())
                 .renderedContent(item.getRenderedContent())
                 .status(MsgStatus.ACCEPTED)
+                .expireTime(MessageDispatchTask.toLocalDateTime(batch.getExpireAtMillis()))
                 .build());
     }
 
@@ -103,10 +107,13 @@ public class BatchDispatchProcessor {
                     .messageId(item.getMessageId())
                     .bizId(item.getBizId())
                     .templateCode(batch.getTemplateCode())
+                    .channelType(batch.getChannelType())
+                    .priority(batch.getPriority())
                     .receiver(item.getReceiver())
                     .renderedContent(item.getRenderedContent())
                     .status(MsgStatus.FAILED)
                     .failReason(TASK_CANCELLED_REASON)
+                    .expireTime(MessageDispatchTask.toLocalDateTime(batch.getExpireAtMillis()))
                     .build());
             if (messageIds != null) {
                 messageIds.add(item.getMessageId());

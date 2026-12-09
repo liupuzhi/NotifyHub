@@ -3,10 +3,13 @@ package com.notifyhub.mock.controller;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
+import com.notifyhub.mock.model.dto.MockQueryResp;
 import com.notifyhub.mock.model.dto.MockSendReq;
 import com.notifyhub.mock.model.dto.MockSendResp;
 import com.notifyhub.mock.service.MockVendorService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -38,6 +41,22 @@ public class MockVendorController {
     @PostMapping("/vendor-b/send")
     public MockSendResp sendViaVendorB(@RequestBody MockSendReq req) {
         return mockVendorService.send(MockVendorType.VENDOR_B, req);
+    }
+
+    /**
+     * 主短信供应商 VENDOR_A 投递状态主动查单接口。
+     */
+    @GetMapping("/vendor-a/messages/{messageId}")
+    public MockQueryResp queryVendorAStatus(@PathVariable String messageId) {
+        return mockVendorService.queryStatus(MockVendorType.VENDOR_A, messageId);
+    }
+
+    /**
+     * 备用短信供应商 VENDOR_B 投递状态主动查单接口。
+     */
+    @GetMapping("/vendor-b/messages/{messageId}")
+    public MockQueryResp queryVendorBStatus(@PathVariable String messageId) {
+        return mockVendorService.queryStatus(MockVendorType.VENDOR_B, messageId);
     }
 
     /**

@@ -31,6 +31,7 @@ import org.springframework.stereotype.Component;
 public class MessageDispatchExecutor {
 
     private static final String DEFAULT_SEND_FAIL_REASON = "外部通道发送失败";
+    public static final String EXPIRED_FAIL_REASON = "消息超过有效发送时间，已作废不再补发";
 
     private static final int MANUAL_REVIEW_REQUIRED = 1;
 
@@ -38,14 +39,29 @@ public class MessageDispatchExecutor {
     private final MsgRecordMapper msgRecordMapper;
 
     /**
-     * 抢占发送权并外发。
-     *
-     * @return {@code true} 表示真正执行了外发（无论成功或失败），
-     *         {@code false} 表示未抢到发送权，消息应视作已处理并直接确认
-     * @throws RuntimeException 仅在「确定未送达」时抛出，交由消费者重投
+     * 抢占发送权并外发（默认可重试失败释放发送权）。
      */
     public boolean sendAndUpdate(MessageDispatchTask task) {
+        return sendAndUpdate(task, true);
+    }
+
+    /**
+     * 抢占发送权并外发。
+     *
+     * @param releaseOnRetryableFailure 可重试失败时是否把 {@code 15} 退回 {@code 10}；
+     *                                  末次重试传 {@code false}，让外层直接一步由 {@code 15 → 40} 收敛，
+     *                                  避免两步撕裂导致记录卡死在 {@code 10} 或突破最大重试上限
+     * @return {@code true} 表示真正执行了外发（无论成功或失败），
+     *         {@code false} 表示未抢到发送权或消息已过期作废，消息应视作已处理并直接确认
+     * @throws RuntimeException 仅在「确定未送达」或「结果未知」时抛出，交由消费桥接器处置
+     */
+    public boolean sendAndUpdate(MessageDispatchTask task, boolean releaseOnRetryableFailure) {
         String messageId = task.getMessageId();
+
+        if (task.isExpired(System.currentTimeMillis())) {
+            markExpiredIfAccepted(messageId);
+            return false;
+        }
 
         if (!tryClaim(messageId)) {
             log.info("未抢到发送权，判定为重复投递并丢弃: messageId={}", messageId);
@@ -57,21 +73,39 @@ public class MessageDispatchExecutor {
             ChannelSender sender = channelRouter.route(task.getChannelType());
             result = sender.send(task);
         } catch (RuntimeException ex) {
-            if (isRetryable(ex)) {
+            if (isRetryable(ex) && releaseOnRetryableFailure) {
                 releaseClaim(messageId);
             }
             throw ex;
         }
 
-        // 供应商已受理，短信已发出：此后任何异常都不能再触发重投，否则会重复发送
+        // 供应商已受理，消息已发出：此后任何异常都不能再触发重投，否则会重复发送
         try {
-            markVendorAccepted(messageId, result);
+            markSendSucceeded(messageId, result);
         } catch (RuntimeException ex) {
             log.error("[ALERT] 外发成功但回写失败，不再重投，状态保持 15 由兜底任务转结果未知: "
                             + "messageId={}, vendorCode={}, vendorMsgId={}, error={}",
                     messageId, result.vendorCode(), result.vendorMsgId(), ex.getMessage(), ex);
         }
         return true;
+    }
+
+    /**
+     * 消息在消费外发前已超过有效截止时间（如验证码积压超时），仅在仍处于 {@code 10 已受理} 时直接作废。
+     */
+    void markExpiredIfAccepted(String messageId) {
+        int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
+                .eq(MsgRecord::getMessageId, messageId)
+                .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
+                .set(MsgRecord::getStatus, MsgStatus.FAILED)
+                .set(MsgRecord::getErrorCode, ErrorCode.MESSAGE_EXPIRED.getCode())
+                .set(MsgRecord::getFailReason, EXPIRED_FAIL_REASON)
+                .set(MsgRecord::getManualReview, 0));
+        if (affected > 0) {
+            log.error("[ALERT] 消息超过有效发送时间，消费端直接作废不再外发: messageId={}", messageId);
+        } else {
+            log.info("消息已过期且状态已推进，跳过重复投递: messageId={}", messageId);
+        }
     }
 
     /**
@@ -132,15 +166,17 @@ public class MessageDispatchExecutor {
                 FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON), errorCode, true);
     }
 
-    private void markVendorAccepted(String messageId, ChannelSendResult result) {
+    private void markSendSucceeded(String messageId, ChannelSendResult result) {
+        int targetStatus = result.deliveredImmediately() ? MsgStatus.DELIVERED : MsgStatus.VENDOR_ACCEPTED;
         int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .eq(MsgRecord::getStatus, MsgStatus.SENDING)
                 .set(MsgRecord::getVendorCode, result.vendorCode())
                 .set(MsgRecord::getVendorMsgId, result.vendorMsgId())
-                .set(MsgRecord::getStatus, MsgStatus.VENDOR_ACCEPTED));
+                .set(MsgRecord::getStatus, targetStatus));
         if (affected == 0) {
-            log.warn("回写通道已受理未生效，状态可能已被其它流程推进: messageId={}", messageId);
+            log.warn("回写外发成功状态未生效，状态可能已被其它流程推进: messageId={}, targetStatus={}",
+                    messageId, targetStatus);
         }
     }
 

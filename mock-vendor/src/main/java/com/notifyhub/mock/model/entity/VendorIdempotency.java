@@ -45,6 +45,12 @@ public class VendorIdempotency {
     /** 成功后回填的外部流水号 */
     private String vendorMsgId;
 
+    /** 投递结果: 0-待投递(PENDING) 1-已送达(DELIVERED) 2-投递失败(FAILED) */
+    private Integer deliveryStatus;
+
+    /** 投递失败原因 */
+    private String failReason;
+
     /** 创建时间 */
     private LocalDateTime createTime;
 

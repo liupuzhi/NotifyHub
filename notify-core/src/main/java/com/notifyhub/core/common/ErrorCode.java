@@ -22,6 +22,8 @@ public enum ErrorCode {
     TEMPLATE_ALREADY_EXISTS(4009, "消息模板编码已存在"),
     SMS_BILLING_LIMIT_EXCEEDED(4010, "短信计费条数超出上限"),
     TASK_NOT_FOUND(4011, "群发任务不存在"),
+    /** 消息超过有效发送时间（如验证码过期），已直接作废不再补发 */
+    MESSAGE_EXPIRED(4012, "消息超过有效发送时间，已自动作废"),
     SYSTEM_ERROR(5000, "系统内部异常"),
     /** 供应商明确拒绝（HTTP 4xx/5xx），请求未进入业务层，重试安全 */
     VENDOR_REJECTED(5001, "外部通道拒绝受理"),

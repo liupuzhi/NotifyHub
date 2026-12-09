@@ -10,6 +10,10 @@ import lombok.Data;
 @Data
 public class SmsCallbackReq {
 
+    /** 供应商编码（可选，回调早于外发回写到达时用于补填） */
+    @Size(max = 32, message = "vendorCode长度不能超过32")
+    private String vendorCode;
+
     /** 中台全局唯一消息 ID */
     @Size(max = 64, message = "messageId长度不能超过64")
     private String messageId;
