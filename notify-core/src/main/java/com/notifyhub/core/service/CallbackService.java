@@ -54,8 +54,8 @@ public class CallbackService {
      * <p>单向状态机保护：</p>
      * <ul>
      *   <li>{@code 30 已送达} 为不可逆终态，绝不被晚到的失败回调或重复推送覆盖；</li>
-     *   <li>确认送达时同步清空遗留的 {@code fail_reason}、{@code error_code}、{@code manual_review}
-     *       与 {@code next_query_time}，并按需补填缺失的 {@code vendor_code}/{@code vendor_msg_id}；</li>
+     *   <li>确认送达时同步清空遗留的 {@code fail_reason}、{@code error_code}、{@code next_query_time}
+     *       与 {@code next_retry_time}，并按需补填缺失的 {@code vendor_code}/{@code vendor_msg_id}；</li>
      *   <li>确认投递失败时仅推进非终态记录（{@code 10/15/20/45 → 40}），避免覆盖已送达或重复覆写终态失败。</li>
      * </ul>
      *
@@ -95,7 +95,6 @@ public class CallbackService {
         var update = Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getId, existing.getId())
                 .set(MsgRecord::getStatus, delivered ? MsgStatus.DELIVERED : MsgStatus.FAILED)
-                .set(MsgRecord::getManualReview, 0)
                 .set(MsgRecord::getNextQueryTime, null)
                 .set(MsgRecord::getNextRetryTime, null);
 

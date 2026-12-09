@@ -105,7 +105,6 @@ class DeliveryReconciliationIntegrationTest {
                 .renderedContent("超时但实际已送达的 45 短信")
                 .status(MsgStatus.UNKNOWN)
                 .failReason("读超时")
-                .manualReview(1)
                 .build());
 
         LocalDateTime tenMinutesAgo = LocalDateTime.now().minusMinutes(10);
@@ -118,13 +117,11 @@ class DeliveryReconciliationIntegrationTest {
 
         MsgRecord r20 = msgRecordMapper.selectByMessageId("MSG_HTTP_20_OK");
         assertEquals(MsgStatus.DELIVERED, r20.getStatus());
-        assertEquals(0, r20.getManualReview());
 
         MsgRecord r45 = msgRecordMapper.selectByMessageId("MSG_HTTP_45_OK");
         assertEquals(MsgStatus.DELIVERED, r45.getStatus());
         assertEquals("VENDOR_A", r45.getVendorCode());
         assertEquals("VA_HTTP_45", r45.getVendorMsgId());
-        assertEquals(0, r45.getManualReview());
         assertNull(r45.getFailReason());
     }
 }

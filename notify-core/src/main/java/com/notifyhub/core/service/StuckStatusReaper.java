@@ -34,12 +34,12 @@ import java.util.List;
  * <p>核心分类策略（消除常规人工兜底）：</p>
  * <ul>
  *   <li><strong>高优短信（验证码/强时效提醒，SMS + priority=1）</strong>：仅依靠 MQ 1s 快速重试，
- *       任何超时、滞留或重试耗尽一律直接丢弃落 {@code 40 (manual_review=0)} 并打 {@code [ALERT]}，绝不事后补发；
+ *       任何超时、滞留或重试耗尽一律直接丢弃落 {@code 40} 并打 {@code [ALERT]}，绝不事后补发；
  *       对已交由供应商的 {@code 20/45} 仍允许反查修正为 {@code 30} 以保证账目准确。</li>
  *   <li><strong>低优短信（SMS + priority=2）与邮件（EMAIL）</strong>：全自动后台重投闭环——
  *       涵盖 {@code 10} 滞留、{@code 15} 卡死（邮件直投、低优短信经 {@code 45} 查单后未收敛重投）、
  *       {@code 20} 反查未命中及 {@code 40 (5000/5001/5002)} 阶梯退避重投；每次补投前校验有效期、群发撤回标记与总次数上限，
- *       达上限或过期后终止重试并落 {@code 40 (manual_review=0)}。</li>
+ *       达上限或过期后终止重试并落 {@code 40}。</li>
  * </ul>
  */
 @Slf4j
@@ -98,7 +98,6 @@ public class StuckStatusReaper {
                     .set(MsgRecord::getStatus, MsgStatus.FAILED)
                     .set(MsgRecord::getErrorCode, ErrorCode.MESSAGE_EXPIRED.getCode())
                     .set(MsgRecord::getFailReason, MessageDispatchExecutor.EXPIRED_FAIL_REASON)
-                    .set(MsgRecord::getManualReview, 0)
                     .set(MsgRecord::getNextRetryTime, null));
             if (affected > 0) {
                 count++;
@@ -112,7 +111,7 @@ public class StuckStatusReaper {
     /**
      * 处理滞留超时的 {@code 10 已受理} 记录：
      * <ul>
-     *   <li>高优短信：直接丢弃落 {@code 40 (manual_review=0)}，绝不补发；</li>
+     *   <li>高优短信：直接丢弃落 {@code 40}，绝不补发；</li>
      *   <li>低优短信与邮件：校验群发撤回标记与补投上限后，CAS 递增 {@code requeue_count} 并用普通 {@code syncSend} 重投。</li>
      * </ul>
      */
@@ -169,7 +168,7 @@ public class StuckStatusReaper {
      * 处理滞留超时的 {@code 15 发送中} 记录：
      * <ul>
      *   <li>邮件（无异步回执/查单接口）：未过期且未达上限直接原子退回 {@code 10} 并自动重投；</li>
-     *   <li>短信（高优/低优）：转 {@code 45 (manual_review=0)} 等待回执或下一阶段的供应商查单裁决。</li>
+     *   <li>短信（高优/低优）：转 {@code 45} 等待回执或下一阶段的供应商查单裁决。</li>
      * </ul>
      */
     public int markStaleSendingAsUnknown() {
@@ -194,8 +193,7 @@ public class StuckStatusReaper {
                     .eq(MsgRecord::getId, record.getId())
                     .eq(MsgRecord::getStatus, MsgStatus.SENDING)
                     .set(MsgRecord::getStatus, MsgStatus.UNKNOWN)
-                    .set(MsgRecord::getFailReason, reason)
-                    .set(MsgRecord::getManualReview, 0));
+                    .set(MsgRecord::getFailReason, reason));
             if (affected > 0) {
                 handled++;
                 log.error("[ALERT] 15 发送中长时间未回写，转 45 结果未知等待回执/反查: messageId={}, highPriority={}",
@@ -227,7 +225,7 @@ public class StuckStatusReaper {
      * 处理超过等待窗口的 {@code 45 结果未知} 记录：
      * <ul>
      *   <li>短信渠道先主动反查供应商：{@code DELIVERED → 30}、{@code FAILED → 40}、{@code PENDING → 20}；</li>
-     *   <li>{@code NOT_FOUND}、查单不可达或邮件渠道：高优短信直接丢弃落 {@code 40 (manual_review=0)}；
+     *   <li>{@code NOT_FOUND}、查单不可达或邮件渠道：高优短信直接丢弃落 {@code 40}；
      *       低优短信与邮件自动退回 {@code 10} 重投（受有效期、撤回标记与补投上限约束）。</li>
      * </ul>
      */
@@ -384,7 +382,6 @@ public class StuckStatusReaper {
                     .set(MsgRecord::getQueryCount, nextAttempt)
                     .set(MsgRecord::getNextQueryTime, null)
                     .set(MsgRecord::getNextRetryTime, null)
-                    .set(MsgRecord::getManualReview, 0)
                     .set(MsgRecord::getFailReason, VENDOR_QUERY_EXHAUSTED_REASON));
             if (affected > 0) {
                 log.error("[ALERT] 20 主动反查达到上限仍无终态，已终止追踪落 40: messageId={}, attempts={}, detail={}",
@@ -447,7 +444,7 @@ public class StuckStatusReaper {
     /**
      * 45 超时未收敛（反查 NOT_FOUND、查单不可达/关闭、或邮件）的统一策略：
      * <ul>
-     *   <li>高优短信：直接丢弃落 {@code 40 (manual_review=0)}，绝不重投；</li>
+     *   <li>高优短信：直接丢弃落 {@code 40}，绝不重投；</li>
      *   <li>低优短信与邮件：未撤回、未过期且未达补投上限时自动退回 {@code 10} 重投（低优短信依赖供应商幂等防重）。</li>
      * </ul>
      */
@@ -492,7 +489,6 @@ public class StuckStatusReaper {
                 .eq(MsgRecord::getStatus, expectedStatus)
                 .set(MsgRecord::getStatus, MsgStatus.FAILED)
                 .set(MsgRecord::getFailReason, failReason)
-                .set(MsgRecord::getManualReview, 0)
                 .set(MsgRecord::getNextQueryTime, null)
                 .set(MsgRecord::getNextRetryTime, null);
         if (errorCode != null) {
@@ -514,7 +510,6 @@ public class StuckStatusReaper {
                 .set(MsgRecord::getStatus, MsgStatus.FAILED)
                 .set(MsgRecord::getErrorCode, null)
                 .set(MsgRecord::getFailReason, BatchDispatchProcessor.TASK_CANCELLED_REASON)
-                .set(MsgRecord::getManualReview, 0)
                 .set(MsgRecord::getNextQueryTime, null)
                 .set(MsgRecord::getNextRetryTime, null));
         if (affected > 0) {
@@ -529,8 +524,7 @@ public class StuckStatusReaper {
         msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getId, record.getId())
                 .eq(MsgRecord::getStatus, MsgStatus.FAILED)
-                .set(MsgRecord::getNextRetryTime, null)
-                .set(MsgRecord::getManualReview, 0));
+                .set(MsgRecord::getNextRetryTime, null));
     }
 
     private void dispatchPlainCompensation(String topic, MessageDispatchTask task, int attempt) {

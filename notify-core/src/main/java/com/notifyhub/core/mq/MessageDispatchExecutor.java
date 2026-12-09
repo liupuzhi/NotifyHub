@@ -111,8 +111,7 @@ public class MessageDispatchExecutor {
                 .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
                 .set(MsgRecord::getStatus, MsgStatus.FAILED)
                 .set(MsgRecord::getErrorCode, ErrorCode.MESSAGE_EXPIRED.getCode())
-                .set(MsgRecord::getFailReason, EXPIRED_FAIL_REASON)
-                .set(MsgRecord::getManualReview, 0));
+                .set(MsgRecord::getFailReason, EXPIRED_FAIL_REASON));
         if (affected > 0) {
             log.error("[ALERT] 消息超过有效发送时间，消费端直接作废不再外发: messageId={}", messageId);
         } else {
@@ -160,18 +159,18 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 落库「结果未知」（调用超时），等待供应商回执确认。
+     * 落库「结果未知」（调用超时），等待供应商回执或主动反查确认。
      */
     public void markUnknown(String messageId, String reason) {
         updateStatus(messageId, MsgStatus.UNKNOWN,
-                FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知"), null, false);
+                FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知"), null);
     }
 
     /**
      * 落库终态失败（重试耗尽时由消费者调用）：
      * <ul>
-     *   <li>高优短信（验证码等）：直接丢弃，{@code manual_review=0}、{@code next_retry_time=NULL}；</li>
-     *   <li>低优短信与邮件：按阶梯退避写入 {@code next_retry_time}，由后台自动延迟重投，{@code manual_review=0}。</li>
+     *   <li>高优短信（验证码等）：直接丢弃，{@code next_retry_time=NULL}；</li>
+     *   <li>低优短信与邮件：按阶梯退避写入 {@code next_retry_time}，由后台自动延迟重投。</li>
      * </ul>
      */
     public void markFailed(MessageDispatchTask task, String reason, int errorCode) {
@@ -221,8 +220,7 @@ public class MessageDispatchExecutor {
     /**
      * 条件更新状态，避免覆盖已被其它流程推进的记录（如回执已改成 30）。
      */
-    private void updateStatus(String messageId, int status, String failReason,
-                              Integer errorCode, boolean manualReview) {
+    private void updateStatus(String messageId, int status, String failReason, Integer errorCode) {
         LambdaUpdateWrapper<MsgRecord> update = Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .in(MsgRecord::getStatus, MsgStatus.SENDING, MsgStatus.ACCEPTED)
@@ -230,9 +228,6 @@ public class MessageDispatchExecutor {
                 .set(MsgRecord::getFailReason, failReason);
         if (errorCode != null) {
             update.set(MsgRecord::getErrorCode, errorCode);
-        }
-        if (manualReview) {
-            update.set(MsgRecord::getManualReview, 1);
         }
         int affected = msgRecordMapper.update(null, update);
         if (affected == 0) {

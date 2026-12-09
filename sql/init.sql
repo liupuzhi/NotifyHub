@@ -31,7 +31,6 @@ CREATE TABLE `msg_record` (
                               `status` TINYINT NOT NULL DEFAULT 10 COMMENT '状态: 10-已受理 15-发送中 20-通道已受理 30-已送达 40-终态失败 45-结果未知',
                               `fail_reason` VARCHAR(255) DEFAULT NULL COMMENT '失败或拦截原因',
                               `error_code` INT DEFAULT NULL COMMENT '失败错误码',
-                              `manual_review` TINYINT NOT NULL DEFAULT 0 COMMENT '是否需要人工介入: 1-是 0-否',
                               `expire_time` DATETIME DEFAULT NULL COMMENT '最晚可发送截止时间，超时未发出直接作废不再重发',
                               `requeue_count` TINYINT NOT NULL DEFAULT 0 COMMENT 'status=10 扫尾补偿重投次数',
                               `query_count` TINYINT NOT NULL DEFAULT 0 COMMENT '主动反查供应商送达结果次数',
@@ -44,8 +43,7 @@ CREATE TABLE `msg_record` (
                               UNIQUE KEY `uk_biz_id` (`biz_id`),
                               KEY `idx_vendor_msg_id` (`vendor_msg_id`),
                               KEY `idx_status_update_time` (`status`, `update_time`),
-                              KEY `idx_status_next_retry` (`status`, `next_retry_time`),
-                              KEY `idx_manual_review` (`manual_review`, `update_time`)
+                              KEY `idx_status_next_retry` (`status`, `next_retry_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息发送流水明细表';
 
 -- 预置一条登录验证码测试模板（高优验证码有效发送期 60 秒，过期即弃绝不补发）

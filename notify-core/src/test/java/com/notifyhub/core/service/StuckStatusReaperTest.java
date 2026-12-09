@@ -53,7 +53,7 @@ class StuckStatusReaperTest {
     private CallbackService callbackService;
 
     @Test
-    void shouldMarkStaleHighPrioritySendingAsUnknownWithoutManualReviewAndDropOnExpiry() {
+    void shouldMarkStaleHighPrioritySendingAsUnknownAndDropOnExpiry() {
         insert("MSG_STUCK_15", "BIZ_STUCK_15", "SMS", 1, MsgStatus.SENDING);
         backdate("MSG_STUCK_15", 10);
 
@@ -62,14 +62,12 @@ class StuckStatusReaperTest {
         assertEquals(1, marked);
         MsgRecord record = msgRecordMapper.selectByMessageId("MSG_STUCK_15");
         assertEquals(MsgStatus.UNKNOWN, record.getStatus());
-        assertEquals(0, record.getManualReview(), "高优验证码直接丢弃策略下不再挂人工介入");
 
         backdate("MSG_STUCK_15", 10);
         assertEquals(1, reaper.reapExpiredUnknown());
 
         MsgRecord dropped = msgRecordMapper.selectByMessageId("MSG_STUCK_15");
         assertEquals(MsgStatus.FAILED, dropped.getStatus());
-        assertEquals(0, dropped.getManualReview());
     }
 
     @Test
@@ -96,7 +94,6 @@ class StuckStatusReaperTest {
         MsgRecord requeued = msgRecordMapper.selectByMessageId("MSG_EMAIL_15");
         assertEquals(MsgStatus.ACCEPTED, requeued.getStatus());
         assertEquals(1, requeued.getRequeueCount());
-        assertEquals(0, requeued.getManualReview());
     }
 
     @Test
@@ -155,12 +152,10 @@ class StuckStatusReaperTest {
         MsgRecord exp = msgRecordMapper.selectByMessageId("MSG_10_OTP_EXP");
         assertEquals(MsgStatus.FAILED, exp.getStatus());
         assertEquals(ErrorCode.MESSAGE_EXPIRED.getCode(), exp.getErrorCode());
-        assertEquals(0, exp.getManualReview());
 
         MsgRecord stale = msgRecordMapper.selectByMessageId("MSG_10_OTP_STALE");
         assertEquals(MsgStatus.FAILED, stale.getStatus());
         assertEquals(ErrorCode.MESSAGE_EXPIRED.getCode(), stale.getErrorCode());
-        assertEquals(0, stale.getManualReview());
     }
 
     @Test
@@ -192,7 +187,7 @@ class StuckStatusReaperTest {
         assertEquals(MsgStatus.ACCEPTED, afterFirst.getStatus());
         assertEquals(1, afterFirst.getRequeueCount());
 
-        // 达到上限（3 次）仍滞留 10 → 终止重投落 40 (manual_review=0)
+        // 达到上限（3 次）仍滞留 10 → 终止重投落 40
         msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, "MSG_10_LOW_STALE")
                 .set(MsgRecord::getRequeueCount, 3)
@@ -202,7 +197,6 @@ class StuckStatusReaperTest {
         verify(mockMq).syncSend(eq(MqTopics.SMS_LOW), any(Object.class));
         MsgRecord exhausted = msgRecordMapper.selectByMessageId("MSG_10_LOW_STALE");
         assertEquals(MsgStatus.FAILED, exhausted.getStatus());
-        assertEquals(0, exhausted.getManualReview());
     }
 
     @Test
@@ -255,17 +249,15 @@ class StuckStatusReaperTest {
         assertEquals(1, pending.getQueryCount());
         assertNotNull(pending.getNextQueryTime());
 
-        // 达到最大反查次数直接终止落 40 (manual_review=0)
+        // 达到最大反查次数直接终止落 40
         MsgRecord maxed = msgRecordMapper.selectByMessageId("MSG_20_MAX");
         assertEquals(MsgStatus.FAILED, maxed.getStatus());
         assertEquals(5, maxed.getQueryCount());
         assertNull(maxed.getNextQueryTime());
-        assertEquals(0, maxed.getManualReview());
 
         // 高优 20 NOT_FOUND 直接丢弃落 40
         MsgRecord highMiss = msgRecordMapper.selectByMessageId("MSG_20_MISS_HIGH");
         assertEquals(MsgStatus.FAILED, highMiss.getStatus());
-        assertEquals(0, highMiss.getManualReview());
 
         // 低优 20 NOT_FOUND 自动退回 10 并重投
         MsgRecord lowMiss = msgRecordMapper.selectByMessageId("MSG_20_MISS_LOW");
@@ -318,7 +310,6 @@ class StuckStatusReaperTest {
 
         MsgRecord highMiss = msgRecordMapper.selectByMessageId("MSG_45_OTP_MISS");
         assertEquals(MsgStatus.FAILED, highMiss.getStatus());
-        assertEquals(0, highMiss.getManualReview());
 
         MsgRecord lowMiss = msgRecordMapper.selectByMessageId("MSG_45_LOW_MISS");
         assertEquals(MsgStatus.ACCEPTED, lowMiss.getStatus());
