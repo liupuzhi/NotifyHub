@@ -20,9 +20,11 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -213,6 +215,99 @@ class BlacklistControllerTest {
                                   "channelType": "PUSH"
                                 }
                                 """.formatted(TEST_MOBILE)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+    }
+
+    @Test
+    void shouldUnblockReceiverViaDeleteAndRestoreLowPrioritySendWithSameBizId() throws Exception {
+        // 1. 先拉黑手机号
+        mockMvc.perform(post("/api/v1/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "receiver": "%s"
+                                }
+                                """.formatted(TEST_MOBILE)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+
+        // 2. 低优营销发送被拦截（且未占用 uk_biz_id）
+        String retryBody = """
+                {
+                  "bizId": "%sRETRY_AFTER_UNBLOCK",
+                  "templateCode": "%s",
+                  "receiver": "%s"
+                }
+                """.formatted(BIZ_PREFIX, TEST_LOW_SMS_TPL, TEST_MOBILE);
+        mockMvc.perform(post("/api/v1/messages/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BLACKLIST_INTERCEPTED.getCode()));
+
+        // 3. 调用 DELETE 解封（缺省 channelType 默认 SMS）
+        mockMvc.perform(delete("/api/v1/blacklist")
+                        .param("receiver", TEST_MOBILE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.channelType").value("SMS"))
+                .andExpect(jsonPath("$.data.receiver").value(TEST_MOBILE))
+                .andExpect(jsonPath("$.data.blacklisted").value(false))
+                .andExpect(jsonPath("$.data.changed").value(true));
+        assertFalse(Boolean.TRUE.equals(
+                stringRedisTemplate.opsForSet().isMember(RedisKeys.blacklistKey("SMS"), TEST_MOBILE)));
+
+        // 4. 重复解封幂等返回 changed=false
+        mockMvc.perform(delete("/api/v1/blacklist")
+                        .param("receiver", TEST_MOBILE)
+                        .param("channelType", "SMS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.blacklisted").value(false))
+                .andExpect(jsonPath("$.data.changed").value(false));
+
+        // 5. 解封后使用相同 bizId 重试低优发送成功受理
+        mockMvc.perform(post("/api/v1/messages/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.status").value(MsgStatus.ACCEPTED));
+        assertNotNull(msgRecordMapper.selectByBizId(BIZ_PREFIX + "RETRY_AFTER_UNBLOCK"));
+    }
+
+    @Test
+    void shouldUnblockEmailAndRejectInvalidDeleteRequests() throws Exception {
+        stringRedisTemplate.opsForSet().add(RedisKeys.blacklistKey("EMAIL"), TEST_EMAIL);
+
+        mockMvc.perform(delete("/api/v1/blacklist")
+                        .param("receiver", TEST_EMAIL)
+                        .param("channelType", "EMAIL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()))
+                .andExpect(jsonPath("$.data.channelType").value("EMAIL"))
+                .andExpect(jsonPath("$.data.blacklisted").value(false))
+                .andExpect(jsonPath("$.data.changed").value(true));
+        assertFalse(Boolean.TRUE.equals(
+                stringRedisTemplate.opsForSet().isMember(RedisKeys.blacklistKey("EMAIL"), TEST_EMAIL)));
+
+        // 缺少 receiver
+        mockMvc.perform(delete("/api/v1/blacklist"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+
+        // receiver 格式不合法
+        mockMvc.perform(delete("/api/v1/blacklist")
+                        .param("receiver", "invalid-mobile")
+                        .param("channelType", "SMS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
+
+        // channelType 不合法
+        mockMvc.perform(delete("/api/v1/blacklist")
+                        .param("receiver", TEST_MOBILE)
+                        .param("channelType", "WECHAT"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(ErrorCode.BAD_REQUEST.getCode()));
     }

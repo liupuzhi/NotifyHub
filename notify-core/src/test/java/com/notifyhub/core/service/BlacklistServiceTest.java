@@ -106,4 +106,55 @@ class BlacklistServiceTest {
         BizException ex = assertThrows(BizException.class, () -> blacklistService.addToBlacklist(req));
         assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), ex.getCode());
     }
+
+    @Test
+    void shouldRemoveFromDefaultSmsBlacklistAndBeIdempotent() {
+        String key = RedisKeys.blacklistKey("SMS");
+        when(setOperations.remove(key, "13800138000")).thenReturn(1L).thenReturn(0L);
+
+        BlacklistResp first = blacklistService.removeFromBlacklist(" 13800138000 ", null);
+        assertEquals("SMS", first.getChannelType());
+        assertEquals("13800138000", first.getReceiver());
+        assertFalse(first.isBlacklisted());
+        assertTrue(first.isChanged());
+
+        BlacklistResp second = blacklistService.removeFromBlacklist("13800138000", "SMS");
+        assertFalse(second.isBlacklisted());
+        assertFalse(second.isChanged());
+    }
+
+    @Test
+    void shouldNormalizeEmailChannelAndRejectInvalidParamsOnRemove() {
+        String key = RedisKeys.blacklistKey("EMAIL");
+        when(setOperations.remove(key, "user@example.com")).thenReturn(1L);
+
+        BlacklistResp resp = blacklistService.removeFromBlacklist(" user@example.com ", " email ");
+        assertEquals("EMAIL", resp.getChannelType());
+        assertEquals("user@example.com", resp.getReceiver());
+        assertFalse(resp.isBlacklisted());
+        assertTrue(resp.isChanged());
+        verify(setOperations).remove(key, "user@example.com");
+
+        BizException blankEx = assertThrows(BizException.class,
+                () -> blacklistService.removeFromBlacklist("   ", "SMS"));
+        assertEquals(ErrorCode.BAD_REQUEST.getCode(), blankEx.getCode());
+
+        BizException badPhoneEx = assertThrows(BizException.class,
+                () -> blacklistService.removeFromBlacklist("not-a-phone", "SMS"));
+        assertEquals(ErrorCode.BAD_REQUEST.getCode(), badPhoneEx.getCode());
+
+        BizException badChannelEx = assertThrows(BizException.class,
+                () -> blacklistService.removeFromBlacklist("13800138000", "WECHAT"));
+        assertEquals(ErrorCode.BAD_REQUEST.getCode(), badChannelEx.getCode());
+    }
+
+    @Test
+    void shouldThrowSystemErrorWhenRedisRemoveFails() {
+        when(setOperations.remove(RedisKeys.blacklistKey("SMS"), "13800138000"))
+                .thenThrow(new RuntimeException("redis unavailable"));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> blacklistService.removeFromBlacklist("13800138000", "SMS"));
+        assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), ex.getCode());
+    }
 }

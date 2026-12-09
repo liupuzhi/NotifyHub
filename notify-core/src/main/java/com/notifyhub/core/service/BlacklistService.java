@@ -57,6 +57,34 @@ public class BlacklistService {
                 .build();
     }
 
+    /**
+     * 将指定接收人从对应渠道的 Redis Set 黑名单中移除（幂等执行 {@code SREM}）。
+     */
+    public BlacklistResp removeFromBlacklist(String receiver, String channelType) {
+        String normalizedChannel = normalizeChannelType(channelType);
+        String normalizedReceiver = normalizeAndValidateReceiver(normalizedChannel, receiver);
+
+        Long removed;
+        try {
+            removed = stringRedisTemplate.opsForSet()
+                    .remove(RedisKeys.blacklistKey(normalizedChannel), normalizedReceiver);
+        } catch (RuntimeException ex) {
+            log.error("移除黑名单 Redis Set 成员失败: channelType={}, receiver={}",
+                    normalizedChannel, normalizedReceiver, ex);
+            throw new BizException(ErrorCode.SYSTEM_ERROR, "移除黑名单失败");
+        }
+
+        boolean changed = removed != null && removed > 0;
+        log.info("接收人已从黑名单解封: channelType={}, receiver={}, removed={}",
+                normalizedChannel, normalizedReceiver, changed);
+        return BlacklistResp.builder()
+                .channelType(normalizedChannel)
+                .receiver(normalizedReceiver)
+                .blacklisted(false)
+                .changed(changed)
+                .build();
+    }
+
     private String normalizeChannelType(String channelType) {
         if (!StringUtils.hasText(channelType)) {
             return DEFAULT_CHANNEL;
@@ -73,6 +101,9 @@ public class BlacklistService {
             throw new BizException(ErrorCode.BAD_REQUEST, "receiver不能为空");
         }
         String normalized = receiver.trim();
+        if (normalized.length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "receiver长度不能超过64");
+        }
         ReceiverFormatValidator.validate(channelType, normalized);
         return normalized;
     }

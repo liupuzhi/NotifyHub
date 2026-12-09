@@ -252,7 +252,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 - [x] **`POST /api/v1/blacklist`**（新增 — 拉黑接收人）
   - **接口作用**：将投诉/退订的手机号或邮箱加入 Redis Set 黑名单（按渠道区分，如 `notify:blacklist:SMS`），阻断后续低优营销触达。
   - **核心逻辑**：入参 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SADD`。
-- [ ] **`DELETE /api/v1/blacklist`**（新增 — 解封接收人）
+- [x] **`DELETE /api/v1/blacklist`**（新增 — 解封接收人）
   - **接口作用**：客服处理用户误退订，将指定手机号或邮箱从黑名单中移除，恢复其正常接收权限。
   - **核心逻辑**：Query 参数 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SREM`。
 - [ ] **改造 `PUT /api/v1/templates/{templateCode}`**（多级缓存同步与广播热更新）
