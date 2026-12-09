@@ -249,7 +249,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 - [x] **`POST /api/v1/tasks/{taskId}/cancel`**（新增 — 群发任务秒级撤回接口）
   - **接口作用**：发现群发文案、价格或人群圈选出错时，一键叫停队列中尚未消费外发的批次，实现秒级止损。
   - **核心逻辑**：在 Redis 写入撤回标志（`SET notify:task:cancel:{taskId} 1 EX 86400`），并向 `MSG_TASK_CANCEL_TOPIC` 发送 `BROADCASTING` 广播使各节点本地 Caffeine 撤回集合同步刷新；`LowPrioritySmsConsumer` 在拆分批次并每次真正调用外部供应商前**二次校验任务状态**，命中取消标记则立即中断该批次、记录取消拦截流水（`status = 40`）并直接 ACK 丢弃。
-- [ ] **`POST /api/v1/blacklist`**（新增 — 拉黑接收人）
+- [x] **`POST /api/v1/blacklist`**（新增 — 拉黑接收人）
   - **接口作用**：将投诉/退订的手机号或邮箱加入 Redis Set 黑名单（按渠道区分，如 `notify:blacklist:SMS`），阻断后续低优营销触达。
   - **核心逻辑**：入参 `receiver`、`channelType`（默认 `SMS`），执行 Redis `SADD`。
 - [ ] **`DELETE /api/v1/blacklist`**（新增 — 解封接收人）

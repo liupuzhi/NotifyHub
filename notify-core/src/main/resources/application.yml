@@ -44,6 +44,8 @@ notify:
     max-segments: 3
   sensitive:
     words-location: classpath:sensitive-words.txt
+  blacklist:
+    skip-high-priority: true
   mq:
     consumers-enabled: true
   status:
