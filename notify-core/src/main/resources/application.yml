@@ -46,6 +46,8 @@ notify:
     words-location: classpath:sensitive-words.txt
   blacklist:
     skip-high-priority: true
+  idempotency:
+    ttl-hours: 24
   template-cache:
     local-max-size: 1000
     local-ttl-seconds: 300

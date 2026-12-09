@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.common.RedisKeys;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.mapper.MsgTemplateMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
@@ -16,12 +17,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,9 +62,12 @@ class MessageControllerTest {
     @Autowired
     private TemplateCacheService templateCacheService;
 
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+
     @BeforeEach
     @AfterEach
-    void clearTemplateCaches() {
+    void clearCachesAndIdempotencyKeys() {
         templateCacheService.evictAllLayers(
                 "SMS_LOGIN_OTP",
                 "SMS_MARKETING_LOW",
@@ -69,6 +76,17 @@ class MessageControllerTest {
                 "SMS_DISABLED_TEST",
                 "SMS_SENSITIVE_TEST",
                 "SMS_LONG_TEST");
+        stringRedisTemplate.delete(List.of(
+                RedisKeys.idempotencyKey("BIZ_CHAIN_OK_001"),
+                RedisKeys.idempotencyKey("BIZ_LOW_PRIORITY_001"),
+                RedisKeys.idempotencyKey("BIZ_EMAIL_001"),
+                RedisKeys.idempotencyKey("BIZ_BAD_MOBILE_001"),
+                RedisKeys.idempotencyKey("BIZ_MISSING_TPL_001"),
+                RedisKeys.idempotencyKey("BIZ_DISABLED_TPL_001"),
+                RedisKeys.idempotencyKey("BIZ_VAR_MISSING_001"),
+                RedisKeys.idempotencyKey("BIZ_SENSITIVE_001"),
+                RedisKeys.idempotencyKey("BIZ_BILLING_001"),
+                RedisKeys.idempotencyKey("BIZ_DUP_001")));
     }
 
     @Test

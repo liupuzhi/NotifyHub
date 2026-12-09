@@ -20,6 +20,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -91,6 +93,11 @@ class BlacklistControllerTest {
         templateCacheService.evictAllLayers(TEST_LOW_SMS_TPL, TEST_LOW_EMAIL_TPL, "SMS_LOGIN_OTP");
         msgRecordMapper.delete(Wrappers.<MsgRecord>lambdaQuery()
                 .likeRight(MsgRecord::getBizId, BIZ_PREFIX));
+        stringRedisTemplate.delete(List.of(
+                RedisKeys.idempotencyKey(BIZ_PREFIX + "LOW_SMS"),
+                RedisKeys.idempotencyKey(BIZ_PREFIX + "HIGH_OTP"),
+                RedisKeys.idempotencyKey(BIZ_PREFIX + "LOW_EMAIL"),
+                RedisKeys.idempotencyKey(BIZ_PREFIX + "RETRY_AFTER_UNBLOCK")));
     }
 
     @Test

@@ -4,7 +4,6 @@ import com.notifyhub.core.chain.SendContext;
 import com.notifyhub.core.chain.SendHandler;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
-import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.model.dto.MessageSendReq;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -39,13 +38,6 @@ public class ParamCheckHandler extends SendHandler {
         context.setTemplateCode(templateCode);
         context.setReceiver(receiver);
         proceed(context);
-    }
-
-    /**
-     * 按渠道校验接收人格式，由渲染节点在拿到模板后调用。
-     */
-    public void checkReceiverFormat(String channelType, String receiver) {
-        ReceiverFormatValidator.validate(channelType, receiver);
     }
 
     private String trimToNull(String value) {

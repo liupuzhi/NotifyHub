@@ -9,6 +9,7 @@ public final class RedisKeys {
     private static final String TASK_STATUS_PREFIX = "notify:task:status:";
     private static final String TASK_CANCEL_PREFIX = "notify:task:cancel:";
     private static final String TEMPLATE_CACHE_PREFIX = "notify:template:";
+    private static final String IDEMPOTENCY_PREFIX = "notify:idem:";
 
     private RedisKeys() {
     }
@@ -31,5 +32,10 @@ public final class RedisKeys {
     /** 消息模板二级缓存 String（JSON 或空值占位符），例如 notify:template:SMS_LOGIN_OTP */
     public static String templateCacheKey(String templateCode) {
         return TEMPLATE_CACHE_PREFIX + templateCode;
+    }
+
+    /** 单条消息发送防重键 String（SETNX），例如 notify:idem:ORDER_1001 */
+    public static String idempotencyKey(String bizId) {
+        return IDEMPOTENCY_PREFIX + bizId;
     }
 }

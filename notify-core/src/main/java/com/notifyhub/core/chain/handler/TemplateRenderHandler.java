@@ -4,6 +4,7 @@ import com.notifyhub.core.chain.SendContext;
 import com.notifyhub.core.chain.SendHandler;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.service.TemplateCacheService;
 import com.notifyhub.core.service.TemplateRenderer;
@@ -21,7 +22,6 @@ public class TemplateRenderHandler extends SendHandler {
     private static final String SUPPORTED_CHANNELS = "SMS,EMAIL";
 
     private final TemplateCacheService templateCacheService;
-    private final ParamCheckHandler paramCheckHandler;
 
     @Override
     protected void doHandle(SendContext context) {
@@ -36,7 +36,7 @@ public class TemplateRenderHandler extends SendHandler {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的渠道类型: " + template.getChannelType());
         }
 
-        paramCheckHandler.checkReceiverFormat(template.getChannelType(), context.getReceiver());
+        ReceiverFormatValidator.validate(template.getChannelType(), context.getReceiver());
 
         String renderedContent = TemplateRenderer.render(template.getContent(), context.getReq().getParams());
         if (TemplateRenderer.containsUnresolvedPlaceholder(renderedContent)) {

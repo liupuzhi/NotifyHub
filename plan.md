@@ -260,7 +260,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 
 #### 3.2 核心实现细节
 - [x] 引入 `spring-boot-starter-data-redis` 与 `com.github.ben-manes.caffeine:caffeine`。
-- [ ] **补全责任链 `BlacklistHandler` 与轻量 `SETNX` 防重**：
+- [x] **补全责任链 `BlacklistHandler` 与轻量 `SETNX` 防重**：
   - 查询 `SISMEMBER notify:blacklist:{channelType} {receiver}`；低优消息命中直接拦截并记录 `status = 40`，高优验证码配置允许跳过。
   - 对单条发送请求通过 Redis 基础 `setIfAbsent("notify:idem:" + bizId, "1", Duration.ofHours(24))` 在入队前挡住并发重复 `bizId`（避免打穿 MySQL 触发 `DuplicateKeyException`）。
 - [x] **大流量人群包流式分片与撤回状态校验**：
@@ -339,7 +339,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 | **V1 基线版（并发重放）** | 无缓存防重，直接写 MySQL 唯一索引 | 同 `bizId` 50 并发 | 50 | — | 49 | 134 | 1 条入库成功 / 49 条 `DuplicateKeyException`（`uk_biz_id` 冲突后转 `4005`） |
 | **V2 隔离版（异步削峰）** | 责任链 + DFA 校验 + RocketMQ 分级入队（`VENDOR_A` 仍 `500ms`） | `/send` 200 并发 | 58416 | 1310.8 | 151 | 439 | 入口耗时 543ms → 34ms（50 并发真实值）；调大 Hikari 至 50 后 3882 QPS / 50ms |
 | **V2 隔离版（抗积压）** | 高/低优 Topic + 独立消费组（8 线程 / 4 线程） | 低优 7 万积压 + 高优逐条 10 条 | 10 | — | 1000 | — | 高优全部 30 已送达，端到端 P50=1.0s（含 0.5s 供应商延迟），零队头阻塞 |
-| **V3 流式与缓存版** | `BufferedReader` 分片投递 + 秒级撤回 + Caffeine 广播热更新 | `-Xmx128m` 20 万人群包 / 双实例热更新 | | — | | | 零 OOM、撤回停发耗时、读穿透 ≈ 0 |
+| **V3 流式与缓存版** | `BufferedReader` 分片投递 + 秒级撤回 + Caffeine 广播热更新 + Redis `SETNX` 防重 | `-Xmx128m` 20 万人群包 / 10 万双实例撤回 / 双实例热更新 / 同 `bizId` 50 并发 | 200000 / 100000 / 1000 / 50 | — | 57.2 / 79.5 | — | 20 万流式零 OOM（400 批）；10 万双实例撤回 **57.2ms** 停发（30024 送达 + 69976 撤回守恒）；双实例模板热更新 **79.5ms** 生效（广播 ~15ms）、1000 并发 `msg_template` 读穿透 **0 次**（200 空模板拦截 99%）；同 `bizId` 50 并发 **1 成功 / 49 拦截于 Redis `SETNX`、零 MySQL 冲突** |
 | **V4 容灾切流版** | `httpclient5` 独立连接池 + Resilience4j 主备切流 | 20 QPS 下注入 `VENDOR_A` 80% 报错 | | — | | | 故障窗口总体发送成功率 ≥ 99% |
 | **V5 攒批落库版** | `MSG_LOG_TOPIC` 攒批 + `rewriteBatchedStatements=true` | 连续写入 5 万条流水（对比直写） | 50000 | | | | 落库总耗时对比 & 乱序/5次重放零回退 |
 
