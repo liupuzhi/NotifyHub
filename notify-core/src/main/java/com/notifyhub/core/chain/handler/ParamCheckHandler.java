@@ -4,20 +4,16 @@ import com.notifyhub.core.chain.SendContext;
 import com.notifyhub.core.chain.SendHandler;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.model.dto.MessageSendReq;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-
-import java.util.regex.Pattern;
 
 /**
  * 节点 1：基础参数校验（非空 + 接收人格式按渠道匹配）。
  */
 @Component
 public class ParamCheckHandler extends SendHandler {
-
-    private static final Pattern MOBILE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+$");
 
     @Override
     protected void doHandle(SendContext context) {
@@ -49,16 +45,7 @@ public class ParamCheckHandler extends SendHandler {
      * 按渠道校验接收人格式，由渲染节点在拿到模板后调用。
      */
     public void checkReceiverFormat(String channelType, String receiver) {
-        String normalized = trimToNull(receiver);
-        if (normalized == null) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "receiver不能为空");
-        }
-        if ("SMS".equals(channelType) && !MOBILE_PATTERN.matcher(normalized).matches()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "手机号格式不正确: " + normalized);
-        }
-        if ("EMAIL".equals(channelType) && !EMAIL_PATTERN.matcher(normalized).matches()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "邮箱格式不正确: " + normalized);
-        }
+        ReceiverFormatValidator.validate(channelType, receiver);
     }
 
     private String trimToNull(String value) {

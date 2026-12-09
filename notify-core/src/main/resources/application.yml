@@ -4,6 +4,18 @@ server:
 spring:
   application:
     name: notify-core
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 100MB
+      # 大于 1MB 的上传文件流式落盘，避免十万级人群包在进入业务代码前就常驻堆内存
+      file-size-threshold: 1MB
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: 807523
+      timeout: 3000ms
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://127.0.0.1:3306/notify_hub?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
@@ -38,6 +50,13 @@ notify:
     unknown-timeout-seconds: 120
     sending-timeout-seconds: 60
     reap-interval-ms: 60000
+  batch:
+    chunk-size: 500
+    core-pool-size: 2
+    max-pool-size: 4
+    queue-capacity: 32
+    task-ttl-seconds: 86400
+    cancel-check-interval-lines: 100
 
 rocketmq:
   name-server: 127.0.0.1:9876

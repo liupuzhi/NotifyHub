@@ -14,6 +14,12 @@ public final class MqTopics {
     /** 邮件渠道 */
     public static final String EMAIL = "MSG_EMAIL_TOPIC";
 
+    /** 群发批消息 Tag（在同一低优主题下区分单条消息与分片批消息） */
+    public static final String TAG_BATCH = "BATCH";
+
+    /** 低优短信批消息投递目的地（Topic:Tag 格式） */
+    public static final String SMS_LOW_BATCH_DESTINATION = SMS_LOW + ":" + TAG_BATCH;
+
     private MqTopics() {
     }
 }

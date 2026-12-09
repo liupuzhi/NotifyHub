@@ -8,6 +8,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import java.util.stream.Collectors;
 
@@ -43,11 +46,22 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 处理单参数校验及请求格式异常。
+     * 处理上传文件超限异常。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public Result<Void> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException ex) {
+        log.warn("上传文件大小超出限制: {}", ex.getMessage());
+        return Result.fail(ErrorCode.BAD_REQUEST.getCode(), "上传文件大小超出限制");
+    }
+
+    /**
+     * 处理单参数校验、文件上传缺失及请求格式异常。
      */
     @ExceptionHandler({
             ConstraintViolationException.class,
             MissingServletRequestParameterException.class,
+            MissingServletRequestPartException.class,
+            MultipartException.class,
             HttpMessageNotReadableException.class
     })
     public Result<Void> handleBadRequest(Exception ex) {
