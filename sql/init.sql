@@ -32,7 +32,7 @@ CREATE TABLE `msg_record` (
                               `fail_reason` VARCHAR(255) DEFAULT NULL COMMENT '失败或拦截原因',
                               `error_code` INT DEFAULT NULL COMMENT '失败错误码',
                               `expire_time` DATETIME DEFAULT NULL COMMENT '最晚可发送截止时间，超时未发出直接作废不再重发',
-                              `requeue_count` TINYINT NOT NULL DEFAULT 0 COMMENT 'status=10 扫尾补偿重投次数',
+                              `requeue_count` TINYINT NOT NULL DEFAULT 0 COMMENT '后台自动补偿重投次数(覆盖10滞留/15邮件/20与45查无记录/40可重试失败)',
                               `query_count` TINYINT NOT NULL DEFAULT 0 COMMENT '主动反查供应商送达结果次数',
                               `next_query_time` DATETIME DEFAULT NULL COMMENT '下次主动反查时间(阶梯退避)',
                               `next_retry_time` DATETIME DEFAULT NULL COMMENT '下次后台自动重投时间(低优短信/邮件重试耗尽阶梯退避)',
@@ -43,6 +43,7 @@ CREATE TABLE `msg_record` (
                               UNIQUE KEY `uk_biz_id` (`biz_id`),
                               KEY `idx_vendor_msg_id` (`vendor_msg_id`),
                               KEY `idx_status_update_time` (`status`, `update_time`),
+                              KEY `idx_status_next_query` (`status`, `next_query_time`),
                               KEY `idx_status_next_retry` (`status`, `next_retry_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息发送流水明细表';
 

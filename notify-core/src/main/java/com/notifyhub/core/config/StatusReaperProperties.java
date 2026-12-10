@@ -12,29 +12,35 @@ import java.util.List;
 @ConfigurationProperties(prefix = "notify.status")
 public class StatusReaperProperties {
 
-    /** 10 已受理最长等待时长（秒），超过且未过期则触发补偿重投 */
+    /** 10 已受理最长等待时长（秒），超过且未过期则触发补偿重投或高优丢弃 */
     private long acceptedTimeoutSeconds = 300L;
 
-    /** 低优短信/邮件后台自动补投最大次数（涵盖 10 滞留、15/45 异常与 40 重试耗尽） */
-    private int maxAcceptedRequeueCount = 3;
+    /** 低优短信/邮件后台自动补投全局最大次数（覆盖 10 滞留、15 邮件、20/45 查无记录与 40 重试耗尽） */
+    private int maxAutoRequeueCount = 3;
 
     /** 低优短信/邮件重试耗尽后后台延迟重投的阶梯退避间隔（秒） */
     private List<Long> autoRetryBackoffSeconds = List.of(60L, 300L, 900L);
 
-    /** 15 发送中最长占用时长（秒），超过说明抢占者失联，转 45 结果未知 */
+    /** 15 发送中最长占用时长（秒），超过说明抢占者失联（短信转 45 立即对账，邮件直接补投） */
     private long sendingTimeoutSeconds = 60L;
 
-    /** 20 通道已受理首次触发主动反查的等待时长（秒） */
+    /** 20 通道已受理首次触发主动反查的等待时长（秒），优先等待异步回执到达 */
     private long vendorAcceptedTimeoutSeconds = 180L;
 
-    /** 20 主动反查最大次数，超过仍为 PENDING 则标记人工介入并停止高频轮询 */
+    /** 45 结果未知（读超时 5003）首次发起主动反查前的短缓冲时长（秒） */
+    private long unknownInitialQueryDelaySeconds = 30L;
+
+    /** 关闭主动查单（纯 Push 模式）时，45 结果未知等待回执的最长兜底时长（秒），超时保守落 40 */
+    private long unknownFallbackTimeoutSeconds = 120L;
+
+    /** 20/45 主动反查最大次数，超过仍未收敛则保守终止追踪并落 40 (5003) */
     private int maxVendorQueryAttempts = 5;
 
-    /** 20 主动反查阶梯退避间隔（秒），超出列表长度时取末项 */
-    private List<Long> vendorQueryBackoffSeconds = List.of(60L, 300L, 900L, 1800L, 3600L);
+    /** 20/45 主动反查阶梯退避间隔（秒），对应前 maxVendorQueryAttempts - 1 次未收敛后的等待时长 */
+    private List<Long> vendorQueryBackoffSeconds = List.of(60L, 300L, 900L, 1800L);
 
-    /** 45 结果未知最长等待时长（秒），到期前先主动反查再决定收敛方向 */
-    private long unknownTimeoutSeconds = 120L;
+    /** 单轮对账中连续查单网络失败（返回 null）的短路阈值，避免供应商故障时单轮扫表长时间阻塞 */
+    private int maxConsecutiveQueryFailures = 5;
 
     /** 事务回查查无记录时的宽限窗口（秒），窗口内返回 UNKNOWN 防止慢提交被误杀 */
     private long txCheckRollbackGraceSeconds = 30L;
@@ -51,8 +57,11 @@ public class StatusReaperProperties {
     /** 单轮扫尾/反查每类状态最多拉取处理的记录数，防故障恢复期全表加载 OOM */
     private int batchSize = 500;
 
-    /** 定时扫尾执行间隔（毫秒） */
+    /** 本地中间态扫尾执行间隔（毫秒） */
     private long reapIntervalMs = 60000L;
+
+    /** 外部供应商主动对账执行间隔（毫秒） */
+    private long reconcileIntervalMs = 60000L;
 
     /** 是否启用向外部供应商发起主动查单对账 */
     private boolean vendorQueryEnabled = true;
@@ -94,14 +103,14 @@ public class StatusReaperProperties {
     }
 
     /**
-     * 判断是否为「高优短信（验证码/实时提醒）」：该类消息强时效，失败或超时直接丢弃、绝不进入后台重投或人工补发。
+     * 判断是否为「高优短信（验证码/实时提醒）」：该类消息强时效，失败或超时直接丢弃、绝不进入后台重投。
      */
     public static boolean isHighPrioritySms(String channelType, Integer priority) {
         return "SMS".equals(channelType) && Integer.valueOf(1).equals(priority);
     }
 
     /**
-     * 判断是否为「低优短信或邮件」：该类消息支持全自动后台延迟重投，无需人工兜底。
+     * 判断是否为「低优短信或邮件」：该类消息支持全自动后台延迟重投。
      */
     public static boolean isAutoRetryEligible(String channelType, Integer priority) {
         if ("EMAIL".equals(channelType)) {

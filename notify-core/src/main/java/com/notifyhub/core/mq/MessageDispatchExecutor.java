@@ -1,6 +1,5 @@
 package com.notifyhub.core.mq;
 
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.notifyhub.core.channel.ChannelRouter;
 import com.notifyhub.core.channel.ChannelSendResult;
@@ -159,11 +158,17 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 落库「结果未知」（调用超时），等待供应商回执或主动反查确认。
+     * 落库「结果未知」（调用超时）：写入 {@code 5003} 错误码并排入首次主动查单时间，
+     * 等待供应商异步回执或对账线程主动反查确认。
      */
     public void markUnknown(String messageId, String reason) {
-        updateStatus(messageId, MsgStatus.UNKNOWN,
-                FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知"), null);
+        String normalizedReason = FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知");
+        long initialDelay = Math.max(0L, statusProperties.getUnknownInitialQueryDelaySeconds());
+        int affected = msgRecordMapper.markUnknownWithQueryDelay(
+                messageId, ErrorCode.VENDOR_TIMEOUT.getCode(), normalizedReason, initialDelay);
+        if (affected == 0) {
+            log.warn("回写消息结果未知状态未生效: messageId={}", messageId);
+        }
     }
 
     /**
@@ -193,7 +198,7 @@ public class MessageDispatchExecutor {
                 normalizedReason,
                 errorCode,
                 scheduleAutoRetry ? 1 : 0,
-                statusProperties.getMaxAcceptedRequeueCount(),
+                statusProperties.getMaxAutoRequeueCount(),
                 statusProperties.resolveAutoRetryBackoffSeconds(0),
                 statusProperties.resolveAutoRetryBackoffSeconds(1),
                 statusProperties.resolveAutoRetryBackoffSeconds(2));
@@ -214,24 +219,6 @@ public class MessageDispatchExecutor {
         if (affected == 0) {
             log.warn("回写外发成功状态未生效，状态可能已被其它流程推进: messageId={}, targetStatus={}",
                     messageId, targetStatus);
-        }
-    }
-
-    /**
-     * 条件更新状态，避免覆盖已被其它流程推进的记录（如回执已改成 30）。
-     */
-    private void updateStatus(String messageId, int status, String failReason, Integer errorCode) {
-        LambdaUpdateWrapper<MsgRecord> update = Wrappers.<MsgRecord>lambdaUpdate()
-                .eq(MsgRecord::getMessageId, messageId)
-                .in(MsgRecord::getStatus, MsgStatus.SENDING, MsgStatus.ACCEPTED)
-                .set(MsgRecord::getStatus, status)
-                .set(MsgRecord::getFailReason, failReason);
-        if (errorCode != null) {
-            update.set(MsgRecord::getErrorCode, errorCode);
-        }
-        int affected = msgRecordMapper.update(null, update);
-        if (affected == 0) {
-            log.warn("回写消息状态未生效: messageId={}, status={}", messageId, status);
         }
     }
 }

@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -16,6 +17,12 @@ import java.util.List;
  */
 @Mapper
 public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
+
+    /**
+     * 读取数据库当前时间（统一时间基准，防应用节点与 DB 之间跨机时钟漂移）。
+     */
+    @Select("SELECT NOW()")
+    LocalDateTime selectDbNow();
 
     /**
      * 按中台全局唯一消息 ID 查询流水。
@@ -66,41 +73,31 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
     int batchInsertIgnore(@Param("records") List<MsgRecord> records);
 
     /**
-     * 查询已超过有效发送截止时间但仍停留在 10 已受理的记录（使用 MySQL NOW() 防跨机时钟漂移）。
+     * 查询已超过有效发送截止时间（{@code expire_time <= NOW()}）但仍停留在 10 已受理的记录。
      */
     @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, expire_time "
             + "FROM msg_record "
-            + "WHERE status = 10 AND expire_time IS NOT NULL AND expire_time < NOW() "
+            + "WHERE status = 10 AND expire_time IS NOT NULL AND expire_time <= NOW() "
             + "ORDER BY id ASC LIMIT #{limit}")
     List<MsgRecord> selectExpiredAccepted(@Param("limit") int limit);
 
     /**
-     * 查询超时滞留在 10 已受理且尚未过期的记录，供扫尾补偿重投使用。
+     * 查询超时滞留在 10 已受理且尚未过期的记录，供本地扫尾处理。
      */
     @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
-            + "rendered_content, expire_time, requeue_count, create_time "
+            + "rendered_content, vendor_code, expire_time, requeue_count, create_time "
             + "FROM msg_record "
             + "WHERE status = 10 "
             + "AND update_time < DATE_SUB(NOW(), INTERVAL #{timeoutSeconds} SECOND) "
-            + "AND (expire_time IS NULL OR expire_time >= NOW()) "
+            + "AND (expire_time IS NULL OR expire_time > NOW()) "
             + "ORDER BY id ASC LIMIT #{limit}")
     List<MsgRecord> selectStaleAccepted(@Param("timeoutSeconds") long timeoutSeconds,
                                         @Param("limit") int limit);
 
     /**
-     * 原子递增 10 补偿重投次数并刷新更新时间，兼作多实例并发扫尾的 CAS 乐观锁与过期二次校验。
-     */
-    @Update("UPDATE msg_record "
-            + "SET requeue_count = requeue_count + 1, update_time = NOW() "
-            + "WHERE id = #{id} AND status = 10 AND requeue_count = #{expectedRequeueCount} "
-            + "AND (expire_time IS NULL OR expire_time >= NOW())")
-    int claimAcceptedForRequeue(@Param("id") Long id,
-                                @Param("expectedRequeueCount") int expectedRequeueCount);
-
-    /**
      * 末次重试失败一步原子落库 40：
      * <ul>
-     *   <li>高优短信（scheduleAutoRetry=0）：直接丢弃，不设重投时间、不标人工介入；</li>
+     *   <li>高优短信（scheduleAutoRetry=0）：直接丢弃，不设重投时间；</li>
      *   <li>低优短信/邮件（scheduleAutoRetry=1）：未达补投上限且未过期时按 {@code requeue_count} 写入阶梯 {@code next_retry_time}。</li>
      * </ul>
      */
@@ -111,7 +108,7 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
             + "    next_retry_time = CASE "
             + "        WHEN #{scheduleAutoRetry} = 1 "
             + "             AND requeue_count < #{maxAutoRetryCount} "
-            + "             AND (expire_time IS NULL OR expire_time >= NOW()) "
+            + "             AND (expire_time IS NULL OR expire_time > NOW()) "
             + "        THEN DATE_ADD(NOW(), INTERVAL ("
             + "            CASE requeue_count "
             + "                WHEN 0 THEN #{delay1Seconds} "
@@ -132,10 +129,26 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
                                     @Param("delay3Seconds") long delay3Seconds);
 
     /**
-     * 查询超时滞留在 15 发送中的记录（携带渠道/优先级与重投所需快照）。
+     * 消费端调用供应商超时时落库 45 结果未知：写入 5003 错误码并排入首次主动查单时间。
+     */
+    @Update("UPDATE msg_record "
+            + "SET status = 45, "
+            + "    error_code = #{errorCode}, "
+            + "    fail_reason = #{failReason}, "
+            + "    query_count = 0, "
+            + "    next_query_time = DATE_ADD(NOW(), INTERVAL #{initialQueryDelaySeconds} SECOND), "
+            + "    next_retry_time = NULL "
+            + "WHERE message_id = #{messageId} AND status IN (10, 15)")
+    int markUnknownWithQueryDelay(@Param("messageId") String messageId,
+                                  @Param("errorCode") int errorCode,
+                                  @Param("failReason") String failReason,
+                                  @Param("initialQueryDelaySeconds") long initialQueryDelaySeconds);
+
+    /**
+     * 查询超时滞留在 15 发送中的记录。
      */
     @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
-            + "rendered_content, expire_time, requeue_count, create_time "
+            + "rendered_content, vendor_code, expire_time, requeue_count, create_time "
             + "FROM msg_record "
             + "WHERE status = 15 AND update_time < DATE_SUB(NOW(), INTERVAL #{timeoutSeconds} SECOND) "
             + "ORDER BY id ASC LIMIT #{limit}")
@@ -143,21 +156,33 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
                                        @Param("limit") int limit);
 
     /**
-     * 邮件等无异步回执渠道在 15 卡死后直接原子退回 10 准备后台自动重投。
+     * 将 15 发送中卡死的短信记录转入 45 结果未知，并写入 {@code next_query_time = NOW()} 供对账线程立即首查。
      */
     @Update("UPDATE msg_record "
-            + "SET status = 10, "
-            + "    requeue_count = requeue_count + 1, "
-            + "    fail_reason = NULL, "
-            + "    error_code = NULL, "
-            + "    next_query_time = NULL, "
-            + "    next_retry_time = NULL, "
-            + "    update_time = NOW() "
-            + "WHERE id = #{id} AND status = 15 "
-            + "AND requeue_count = #{expectedRequeueCount} "
-            + "AND (expire_time IS NULL OR expire_time >= NOW())")
-    int claimSendingForRequeue(@Param("id") Long id,
-                               @Param("expectedRequeueCount") int expectedRequeueCount);
+            + "SET status = 45, "
+            + "    error_code = #{errorCode}, "
+            + "    fail_reason = #{failReason}, "
+            + "    query_count = 0, "
+            + "    next_query_time = NOW(), "
+            + "    next_retry_time = NULL "
+            + "WHERE id = #{id} AND status = 15")
+    int markSendingAsUnknownForReconcile(@Param("id") Long id,
+                                         @Param("errorCode") int errorCode,
+                                         @Param("failReason") String failReason);
+
+    /**
+     * 查询极端情况下停留在 45 结果未知的邮件记录（无外部查单接口，由本地扫尾直接走补偿策略）。
+     */
+    @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
+            + "rendered_content, vendor_code, expire_time, requeue_count, create_time "
+            + "FROM msg_record "
+            + "WHERE status = 45 "
+            + "AND (channel_type = 'EMAIL' OR vendor_code = 'EMAIL_MOCK') "
+            + "AND ((next_query_time IS NOT NULL AND next_query_time <= NOW()) "
+            + "     OR (next_query_time IS NULL AND update_time < DATE_SUB(NOW(), INTERVAL #{delaySeconds} SECOND))) "
+            + "ORDER BY id ASC LIMIT #{limit}")
+    List<MsgRecord> selectEmailUnknownForCompensation(@Param("delaySeconds") long delaySeconds,
+                                                      @Param("limit") int limit);
 
     /**
      * 查询需要主动向外部短信供应商反查送达结果的 20 通道已受理记录。
@@ -169,54 +194,57 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
             + "WHERE status = 20 "
             + "AND (channel_type IS NULL OR channel_type = 'SMS') "
             + "AND (vendor_code IS NULL OR vendor_code <> 'EMAIL_MOCK') "
-            + "AND ((next_query_time IS NULL AND update_time < DATE_SUB(NOW(), INTERVAL #{timeoutSeconds} SECOND)) "
-            + "     OR (next_query_time IS NOT NULL AND next_query_time <= NOW())) "
+            + "AND ((next_query_time IS NOT NULL AND next_query_time <= NOW()) "
+            + "     OR (next_query_time IS NULL AND update_time < DATE_SUB(NOW(), INTERVAL #{timeoutSeconds} SECOND))) "
             + "ORDER BY id ASC LIMIT #{limit}")
-    List<MsgRecord> selectStaleVendorAcceptedForQuery(@Param("timeoutSeconds") long timeoutSeconds,
-                                                      @Param("limit") int limit);
+    List<MsgRecord> selectVendorAcceptedForReconcile(@Param("timeoutSeconds") long timeoutSeconds,
+                                                     @Param("limit") int limit);
 
     /**
-     * 低优 20 主动反查供应商未命中（NOT_FOUND）时，原子退回 10 准备自动重投。
+     * 查询到达主动查单时间的 45 结果未知记录（排除明确为 EMAIL 的记录）。
      */
-    @Update("UPDATE msg_record "
-            + "SET status = 10, "
-            + "    requeue_count = requeue_count + 1, "
-            + "    fail_reason = NULL, "
-            + "    error_code = NULL, "
-            + "    next_query_time = NULL, "
-            + "    next_retry_time = NULL, "
-            + "    update_time = NOW() "
-            + "WHERE id = #{id} AND status = 20 "
-            + "AND requeue_count = #{expectedRequeueCount} "
-            + "AND (expire_time IS NULL OR expire_time >= NOW())")
-    int claimVendorAcceptedForRequeue(@Param("id") Long id,
-                                      @Param("expectedRequeueCount") int expectedRequeueCount);
+    @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
+            + "rendered_content, vendor_code, vendor_msg_id, status, query_count, next_query_time, "
+            + "expire_time, requeue_count, create_time "
+            + "FROM msg_record "
+            + "WHERE status = 45 "
+            + "AND (channel_type IS NULL OR channel_type <> 'EMAIL') "
+            + "AND (vendor_code IS NULL OR vendor_code <> 'EMAIL_MOCK') "
+            + "AND ((next_query_time IS NOT NULL AND next_query_time <= NOW()) "
+            + "     OR (next_query_time IS NULL AND update_time < DATE_SUB(NOW(), INTERVAL #{initialDelaySeconds} SECOND))) "
+            + "ORDER BY id ASC LIMIT #{limit}")
+    List<MsgRecord> selectUnknownForReconcile(@Param("initialDelaySeconds") long initialDelaySeconds,
+                                              @Param("limit") int limit);
 
     /**
-     * 记录一次未拿到终态的 20 主动反查，按阶梯退避设置下次反查时间。
+     * 纯 Push 模式（主动查单关闭）下，查询超过回执兜底窗口的 45 结果未知记录。
+     */
+    @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
+            + "rendered_content, vendor_code, vendor_msg_id, status, query_count, next_query_time, "
+            + "expire_time, requeue_count, create_time "
+            + "FROM msg_record "
+            + "WHERE status = 45 "
+            + "AND (channel_type IS NULL OR channel_type <> 'EMAIL') "
+            + "AND (vendor_code IS NULL OR vendor_code <> 'EMAIL_MOCK') "
+            + "AND update_time < DATE_SUB(NOW(), INTERVAL #{fallbackTimeoutSeconds} SECOND) "
+            + "ORDER BY id ASC LIMIT #{limit}")
+    List<MsgRecord> selectUnknownForPushFallback(@Param("fallbackTimeoutSeconds") long fallbackTimeoutSeconds,
+                                                 @Param("limit") int limit);
+
+    /**
+     * 统一记录一次未收敛的 20/45 主动反查，按阶梯退避设置下次反查时间（CAS 校验 query_count）。
      */
     @Update("UPDATE msg_record "
             + "SET query_count = query_count + 1, "
             + "    next_query_time = DATE_ADD(NOW(), INTERVAL #{delaySeconds} SECOND) "
-            + "WHERE id = #{id} AND status = 20 AND query_count = #{expectedQueryCount}")
-    int scheduleNextVendorQuery(@Param("id") Long id,
-                                @Param("expectedQueryCount") int expectedQueryCount,
-                                @Param("delaySeconds") long delaySeconds);
+            + "WHERE id = #{id} AND status = #{expectedStatus} AND query_count = #{expectedQueryCount}")
+    int scheduleNextQuery(@Param("id") Long id,
+                          @Param("expectedStatus") int expectedStatus,
+                          @Param("expectedQueryCount") int expectedQueryCount,
+                          @Param("delaySeconds") long delaySeconds);
 
     /**
-     * 查询超过等待窗口的 45 结果未知记录，准备先主动反查再收敛终态或自动重投。
-     */
-    @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
-            + "rendered_content, vendor_code, vendor_msg_id, status, "
-            + "expire_time, requeue_count, create_time "
-            + "FROM msg_record "
-            + "WHERE status = 45 AND update_time < DATE_SUB(NOW(), INTERVAL #{timeoutSeconds} SECOND) "
-            + "ORDER BY id ASC LIMIT #{limit}")
-    List<MsgRecord> selectExpiredUnknown(@Param("timeoutSeconds") long timeoutSeconds,
-                                         @Param("limit") int limit);
-
-    /**
-     * 45 主动反查确认供应商已受理（PENDING）：补填外部流水号并转入 20 持续跟踪对账。
+     * 45 主动反查确认供应商已受理（PENDING）：补填外部流水号、转入 20 并同步递增 query_count。
      */
     @Update("UPDATE msg_record "
             + "SET status = 20, "
@@ -224,36 +252,42 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
             + "    vendor_msg_id = COALESCE(NULLIF(vendor_msg_id, ''), #{vendorMsgId}), "
             + "    fail_reason = NULL, "
             + "    error_code = NULL, "
+            + "    query_count = query_count + 1, "
             + "    next_query_time = DATE_ADD(NOW(), INTERVAL #{delaySeconds} SECOND), "
             + "    next_retry_time = NULL "
-            + "WHERE id = #{id} AND status = 45")
-    int transitionUnknownToVendorAccepted(@Param("id") Long id,
-                                          @Param("vendorCode") String vendorCode,
-                                          @Param("vendorMsgId") String vendorMsgId,
-                                          @Param("delaySeconds") long delaySeconds);
+            + "WHERE id = #{id} AND status = 45 AND query_count = #{expectedQueryCount}")
+    int promoteUnknownToVendorAccepted(@Param("id") Long id,
+                                       @Param("expectedQueryCount") int expectedQueryCount,
+                                       @Param("vendorCode") String vendorCode,
+                                       @Param("vendorMsgId") String vendorMsgId,
+                                       @Param("delaySeconds") long delaySeconds);
 
     /**
-     * 低优短信/邮件在 45 超时后（反查未受理或依赖供应商幂等/邮件重投语义），原子退回 10 准备自动重投。
+     * 20/45 主动反查达到最大次数仍未拿到终态：统一保守终止追踪并落 40 (5003)。
      */
     @Update("UPDATE msg_record "
-            + "SET status = 10, "
-            + "    requeue_count = requeue_count + 1, "
-            + "    fail_reason = NULL, "
-            + "    error_code = NULL, "
+            + "SET status = 40, "
+            + "    vendor_code = COALESCE(NULLIF(vendor_code, ''), #{vendorCode}), "
+            + "    vendor_msg_id = COALESCE(NULLIF(vendor_msg_id, ''), #{vendorMsgId}), "
+            + "    query_count = query_count + 1, "
+            + "    error_code = #{errorCode}, "
+            + "    fail_reason = #{failReason}, "
             + "    next_query_time = NULL, "
-            + "    next_retry_time = NULL, "
-            + "    update_time = NOW() "
-            + "WHERE id = #{id} AND status = 45 "
-            + "AND requeue_count = #{expectedRequeueCount} "
-            + "AND (expire_time IS NULL OR expire_time >= NOW())")
-    int claimUnknownForRequeue(@Param("id") Long id,
-                               @Param("expectedRequeueCount") int expectedRequeueCount);
+            + "    next_retry_time = NULL "
+            + "WHERE id = #{id} AND status = #{expectedStatus} AND query_count = #{expectedQueryCount}")
+    int terminateQueryExhausted(@Param("id") Long id,
+                                @Param("expectedStatus") int expectedStatus,
+                                @Param("expectedQueryCount") int expectedQueryCount,
+                                @Param("vendorCode") String vendorCode,
+                                @Param("vendorMsgId") String vendorMsgId,
+                                @Param("errorCode") int errorCode,
+                                @Param("failReason") String failReason);
 
     /**
-     * 查询已到阶梯重投时间的 40 可重试失败记录（仅限 5000/5001/5002，自动排除过期、群发撤回与运营商拒收）。
+     * 查询已到阶梯重投时间的 40 可重试失败记录（仅限 5000/5001/5002，自动排除过期、群发撤回、5003 超时与运营商拒收）。
      */
     @Select("SELECT id, message_id, biz_id, template_code, channel_type, priority, receiver, "
-            + "rendered_content, error_code, expire_time, requeue_count, create_time "
+            + "rendered_content, vendor_code, error_code, expire_time, requeue_count, create_time "
             + "FROM msg_record "
             + "WHERE status = 40 "
             + "AND next_retry_time IS NOT NULL "
@@ -263,18 +297,25 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
     List<MsgRecord> selectFailedDueForAutoRetry(@Param("limit") int limit);
 
     /**
-     * 将到点的 40 可重试失败记录原子退回 10 并递增补投计数，供低优短信与邮件全自动补偿重投。
+     * 统一 CAS 重置回 10 已受理准备自动补投（覆盖 10 滞留、15 邮件、20/45 查无记录与 40 到点重投）：
+     * 递增 {@code requeue_count}、刷新 {@code update_time}，并清空历史通道流水、错误与查单/重投调度字段。
      */
     @Update("UPDATE msg_record "
             + "SET status = 10, "
             + "    requeue_count = requeue_count + 1, "
+            + "    vendor_code = NULL, "
+            + "    vendor_msg_id = NULL, "
             + "    fail_reason = NULL, "
             + "    error_code = NULL, "
+            + "    query_count = 0, "
+            + "    next_query_time = NULL, "
             + "    next_retry_time = NULL, "
             + "    update_time = NOW() "
-            + "WHERE id = #{id} AND status = 40 "
+            + "WHERE id = #{id} "
+            + "AND status = #{expectedStatus} "
             + "AND requeue_count = #{expectedRequeueCount} "
-            + "AND (expire_time IS NULL OR expire_time >= NOW())")
-    int claimFailedForAutoRetry(@Param("id") Long id,
-                                @Param("expectedRequeueCount") int expectedRequeueCount);
+            + "AND (expire_time IS NULL OR expire_time > NOW())")
+    int claimForRequeue(@Param("id") Long id,
+                        @Param("expectedStatus") int expectedStatus,
+                        @Param("expectedRequeueCount") int expectedRequeueCount);
 }

@@ -27,9 +27,11 @@ public final class MsgStatus {
     public static final int FAILED = 40;
 
     /**
-     * 结果未知（调用供应商超时，请求已送达但未拿到确定答复）。
+     * 结果未知（调用供应商超时或 15 发送中失联，请求可能已送达但未拿到确定答复）。
      *
-     * <p>不可自动重投，等待供应商回执确认；超时无回执由扫尾任务转 {@link #FAILED}。</p>
+     * <p>等待供应商异步回执或对账线程阶梯反查确认：查单确认已受理则晋升 {@link #VENDOR_ACCEPTED}，
+     * 明确查无记录（{@code NOT_FOUND}）由补偿策略决定低优退回 {@link #ACCEPTED} 或高优落 {@link #FAILED}，
+     * 多次查单无果则保守收敛为 {@link #FAILED}（错误码 5003）。</p>
      */
     public static final int UNKNOWN = 45;
 

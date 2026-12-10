@@ -51,7 +51,7 @@ public class MsgRecord {
     /** 供应商返回的外部流水号 */
     private String vendorMsgId;
 
-    /** 状态: 10-已受理 20-通道已受理 30-已送达 40-终态失败 */
+    /** 状态: 10-已受理 15-发送中 20-通道已受理 30-已送达 40-终态失败 45-结果未知 */
     private Integer status;
 
     /** 失败或拦截原因 */
@@ -63,7 +63,7 @@ public class MsgRecord {
     /** 最晚可发送截止时间，超时未发出直接作废不再重发 */
     private LocalDateTime expireTime;
 
-    /** status=10 扫尾补偿重投次数 */
+    /** 后台自动补偿重投次数（覆盖 10 滞留、15 邮件、20/45 查无记录及 40 可重试失败） */
     private Integer requeueCount;
 
     /** 主动反查供应商送达结果次数 */

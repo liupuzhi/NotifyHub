@@ -61,19 +61,22 @@ notify:
     consumers-enabled: true
   status:
     accepted-timeout-seconds: 300
-    max-accepted-requeue-count: 3
+    max-auto-requeue-count: 3
     auto-retry-backoff-seconds: [60, 300, 900]
     sending-timeout-seconds: 60
     vendor-accepted-timeout-seconds: 180
+    unknown-initial-query-delay-seconds: 30
+    unknown-fallback-timeout-seconds: 120
     max-vendor-query-attempts: 5
-    vendor-query-backoff-seconds: [60, 300, 900, 1800, 3600]
-    unknown-timeout-seconds: 120
+    vendor-query-backoff-seconds: [60, 300, 900, 1800]
+    max-consecutive-query-failures: 5
     tx-check-rollback-grace-seconds: 30
     high-priority-default-ttl-seconds: 60
     low-priority-default-ttl-seconds: 7200
     email-default-ttl-seconds: 7200
     batch-size: 500
     reap-interval-ms: 60000
+    reconcile-interval-ms: 60000
     vendor-query-enabled: true
   batch:
     chunk-size: 500

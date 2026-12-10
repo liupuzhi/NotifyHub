@@ -126,10 +126,14 @@ class MessageDispatchExecutorTest {
     }
 
     @Test
-    void shouldMarkUnknownWithFailReason() {
+    void shouldMarkUnknownWithErrorCode5003AndInitialQueryDelay() {
         dispatchExecutor.markUnknown("MSG_1", "调用VENDOR_A超时，结果未知");
 
-        verify(msgRecordMapper).update(any(), any());
+        verify(msgRecordMapper).markUnknownWithQueryDelay(
+                eq("MSG_1"),
+                eq(ErrorCode.VENDOR_TIMEOUT.getCode()),
+                eq("调用VENDOR_A超时，结果未知"),
+                eq(30L));
     }
 
     @Test
