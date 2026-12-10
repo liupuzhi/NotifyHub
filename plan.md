@@ -282,7 +282,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 > **核心策略**：将 `notify-core` 调用外部供应商的 HTTP 客户端重构为供应商级独立连接池，并用 Resilience4j 保护主通道，在外部供应商卡顿或大面积报错时自动熔断切流，保障中台整体可用性。
 
 #### 4.1 本阶段接口清单与作用
-- [ ] **`GET /api/v1/monitor/circuit-breakers`**（新增 — 熔断器实时状态监控接口）
+- [x] **`GET /api/v1/monitor/circuit-breakers`**（新增 — 熔断器实时状态监控接口）
   - **接口作用**：直接读取 Resilience4j `CircuitBreakerRegistry` 暴露内部状态面板（当前状态 `CLOSED` / `OPEN` / `HALF_OPEN`、滑动窗口失败率、慢调用比例及请求统计），用于在故障演练期间每秒观测熔断跳闸与自动恢复全过程。
 - [ ] **改造消费侧外部调用链路**（`VendorClient` + `SmsVendorGateway`）
   - **改造后作用**：主供应商 `VENDOR_A` 调用出现异常或慢响应触发熔断后，自动无感降级调用 `mock-vendor` 的 `POST /mock/vendor-b/send` 完成送达，并在流水中记录实际生效的 `vendor_code`。
