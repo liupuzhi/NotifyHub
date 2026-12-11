@@ -1,13 +1,13 @@
 package com.notifyhub.core.channel;
 
-import com.notifyhub.core.client.VendorClient;
+import com.notifyhub.core.client.SmsVendorGateway;
 import com.notifyhub.core.mq.MessageDispatchTask;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * 短信渠道发送策略：调用主供应商 VENDOR_A。
+ * 短信渠道发送策略：委托 {@link SmsVendorGateway} 完成主备容灾外发（VENDOR_A 优先，熔断/失败切流 VENDOR_B）。
  */
 @Slf4j
 @Component
@@ -16,7 +16,7 @@ public class SmsChannelSender implements ChannelSender {
 
     public static final String CHANNEL_SMS = "SMS";
 
-    private final VendorClient vendorClient;
+    private final SmsVendorGateway smsVendorGateway;
 
     @Override
     public String channelType() {
@@ -25,10 +25,10 @@ public class SmsChannelSender implements ChannelSender {
 
     @Override
     public ChannelSendResult send(MessageDispatchTask task) {
-        String vendorMsgId = vendorClient.sendViaVendorA(
+        ChannelSendResult result = smsVendorGateway.send(
                 task.getMessageId(), task.getReceiver(), task.getRenderedContent());
         log.info("短信发送成功: messageId={}, vendor={}, vendorMsgId={}",
-                task.getMessageId(), VendorClient.VENDOR_A_CODE, vendorMsgId);
-        return ChannelSendResult.of(VendorClient.VENDOR_A_CODE, vendorMsgId);
+                task.getMessageId(), result.vendorCode(), result.vendorMsgId());
+        return result;
     }
 }

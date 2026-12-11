@@ -42,6 +42,22 @@ notify:
     vendor-b-query-url: http://localhost:8081/mock/vendor-b/messages/{messageId}
     connect-timeout-ms: 2000
     read-timeout-ms: 5000
+    vendor-a:
+      max-total: 64
+      max-per-route: 64
+      connection-request-timeout-ms: 1000
+      connect-timeout-ms: 2000
+      read-timeout-ms: 5000
+      idle-evict-seconds: 30
+      validate-after-inactivity-seconds: 5
+    vendor-b:
+      max-total: 64
+      max-per-route: 64
+      connection-request-timeout-ms: 1000
+      connect-timeout-ms: 2000
+      read-timeout-ms: 5000
+      idle-evict-seconds: 30
+      validate-after-inactivity-seconds: 5
   sms:
     max-segments: 3
   sensitive:

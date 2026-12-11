@@ -129,10 +129,11 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
                                     @Param("delay3Seconds") long delay3Seconds);
 
     /**
-     * 消费端调用供应商超时时落库 45 结果未知：写入 5003 错误码并排入首次主动查单时间。
+     * 消费端调用供应商超时时落库 45 结果未知：写入 5003 错误码、记录触发超时的供应商编码并排入首次主动查单时间。
      */
     @Update("UPDATE msg_record "
             + "SET status = 45, "
+            + "    vendor_code = COALESCE(NULLIF(#{vendorCode}, ''), vendor_code), "
             + "    error_code = #{errorCode}, "
             + "    fail_reason = #{failReason}, "
             + "    query_count = 0, "
@@ -140,6 +141,7 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
             + "    next_retry_time = NULL "
             + "WHERE message_id = #{messageId} AND status IN (10, 15)")
     int markUnknownWithQueryDelay(@Param("messageId") String messageId,
+                                  @Param("vendorCode") String vendorCode,
                                   @Param("errorCode") int errorCode,
                                   @Param("failReason") String failReason,
                                   @Param("initialQueryDelaySeconds") long initialQueryDelaySeconds);

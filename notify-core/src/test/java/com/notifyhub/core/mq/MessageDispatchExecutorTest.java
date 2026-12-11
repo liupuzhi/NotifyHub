@@ -3,6 +3,8 @@ package com.notifyhub.core.mq;
 import com.notifyhub.core.channel.ChannelRouter;
 import com.notifyhub.core.channel.ChannelSendResult;
 import com.notifyhub.core.channel.ChannelSender;
+import com.notifyhub.core.client.VendorCallException;
+import com.notifyhub.core.client.VendorClient;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.MsgStatus;
@@ -131,8 +133,28 @@ class MessageDispatchExecutorTest {
 
         verify(msgRecordMapper).markUnknownWithQueryDelay(
                 eq("MSG_1"),
+                eq(null),
                 eq(ErrorCode.VENDOR_TIMEOUT.getCode()),
                 eq("调用VENDOR_A超时，结果未知"),
+                eq(30L));
+    }
+
+    @Test
+    void shouldPersistTimedOutVendorCodeWhenConsumerBridgeMarksUnknown() {
+        when(msgRecordMapper.update(any(), any())).thenReturn(1);
+        ChannelSender sender = mock(ChannelSender.class);
+        when(channelRouter.route("SMS")).thenReturn(sender);
+        when(sender.send(any())).thenThrow(new VendorCallException(
+                ErrorCode.VENDOR_TIMEOUT, VendorClient.VENDOR_B_CODE, "调用VENDOR_B失败，结果未知: Read timed out"));
+
+        ConsumerSendBridge bridge = new ConsumerSendBridge(dispatchExecutor);
+        bridge.dispatch(task("MSG_VB_TIMEOUT"), 0, 2, "高优短信");
+
+        verify(msgRecordMapper).markUnknownWithQueryDelay(
+                eq("MSG_VB_TIMEOUT"),
+                eq(VendorClient.VENDOR_B_CODE),
+                eq(ErrorCode.VENDOR_TIMEOUT.getCode()),
+                eq("调用VENDOR_B失败，结果未知: Read timed out"),
                 eq(30L));
     }
 

@@ -284,18 +284,29 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 #### 4.1 本阶段接口清单与作用
 - [x] **`GET /api/v1/monitor/circuit-breakers`**（新增 — 熔断器实时状态监控接口）
   - **接口作用**：直接读取 Resilience4j `CircuitBreakerRegistry` 暴露内部状态面板（当前状态 `CLOSED` / `OPEN` / `HALF_OPEN`、滑动窗口失败率、慢调用比例及请求统计），用于在故障演练期间每秒观测熔断跳闸与自动恢复全过程。
-- [ ] **改造消费侧外部调用链路**（`VendorClient` + `SmsVendorGateway`）
+- [x] **改造消费侧外部调用链路**（`VendorClient` + `SmsVendorGateway`）
   - **改造后作用**：主供应商 `VENDOR_A` 调用出现异常或慢响应触发熔断后，自动无感降级调用 `mock-vendor` 的 `POST /mock/vendor-b/send` 完成送达，并在流水中记录实际生效的 `vendor_code`。
 
 #### 4.2 核心容灾实现
-- [ ] 在 `notify-core/pom.xml` 引入 `org.apache.httpcomponents.client5:httpclient5`、`io.github.resilience4j:resilience4j-spring-boot3:2.2.0`、`org.springframework.boot:spring-boot-starter-aop`。
-- [ ] **独立 HTTP 连接池隔离**：基于 `httpclient5` 的 `PoolingHttpClientConnectionManager` 为 `VENDOR_A` 和 `VENDOR_B` 分别绑定独立的 `RestClient` 实例，各自设置严格连接超时、读取超时和最大连接数，避免慢通道打满全局连接。
-- [ ] **Resilience4j 熔断与切流编排**：在 `application.yml` 为 `vendorA` 实例配置滑动窗口熔断参数（如窗口大小 `20`、失败率阈值 `50%`、慢调用阈值 `1000ms`、慢调用比例 `50%`、`OPEN` 冷却 `15s`、`HALF_OPEN` 放行 `5` 个探测请求）；当捕获 `CallNotPermittedException` 或主通道调用异常时，降级切流至 `VENDOR_B`。
+- [x] 在 `notify-core/pom.xml` 引入 `org.apache.httpcomponents.client5:httpclient5`、`io.github.resilience4j:resilience4j-spring-boot3:2.2.0`、`org.springframework.boot:spring-boot-starter-aop`。
+- [x] **独立 HTTP 连接池隔离**：基于 `httpclient5` 的 `PoolingHttpClientConnectionManager` 为 `VENDOR_A` 和 `VENDOR_B` 分别绑定独立的 `RestClient` 实例，各自设置严格连接超时、读取超时和最大连接数，避免慢通道打满全局连接。
+- [x] **Resilience4j 熔断与切流编排**：在 `application.yml` 为 `vendorA` 实例配置滑动窗口熔断参数（如窗口大小 `20`、失败率阈值 `50%`、慢调用阈值 `1000ms`、慢调用比例 `50%`、`OPEN` 冷却 `15s`、`HALF_OPEN` 放行 `5` 个探测请求）；当捕获 `CallNotPermittedException` 或主通道调用异常时，降级切流至 `VENDOR_B`。
 
 #### 4.3 故障演练与自愈验证（必做）
-- [ ] **故障切流演练**：JMeter 以 `20 QPS` 持续发送短信；期间调 `POST /mock/config` 将 `VENDOR_A` 报错率调至 `80%`（或延迟调至 `3000ms`），轮询 `GET /api/v1/monitor/circuit-breakers`、`POST /mock/config` 统计计数与 `msg_record`：
+- [x] **故障切流演练**：JMeter 以 `20 QPS` 持续发送短信；期间调 `POST /mock/config` 将 `VENDOR_A` 报错率调至 `80%`（或延迟调至 `3000ms`），轮询 `GET /api/v1/monitor/circuit-breakers`、`POST /mock/config` 统计计数与 `msg_record`：
   - 验证数秒内熔断器状态从 `CLOSED` 跳变为 `OPEN`，后续流量毫秒级切换给 `VENDOR_B`（`vendor_code = VENDOR_B`），故障期间总体发送成功率维持 `99%` 以上。
-- [ ] **自动恢复演练**：维持 `20 QPS` 压测，等待 `15` 秒以上后调用 `/mock/config` 将 `VENDOR_A` 恢复为 `failRate=0`、`delayMs=50ms`，观察熔断器经过 `HALF_OPEN` 放行 5 次探测成功后自动切回 `CLOSED`，主通道流量无人工介入自愈回切。
+- [x] **自动恢复演练**：维持 `20 QPS` 压测，等待 `15` 秒以上后调用 `/mock/config` 将 `VENDOR_A` 恢复为 `failRate=0`、`delayMs=50ms`，观察熔断器经过 `HALF_OPEN` 放行 5 次探测成功后自动切回 `CLOSED`，主通道流量无人工介入自愈回切。
+
+##### 4.3 实测结果（2026-12-11，12 核 / 14G，MySQL 8.0.44，RocketMQ 5.1.4，JMeter 5.6.3）
+
+> 复现脚本：[jmeter/v4_failover.jmx](jmeter/v4_failover.jmx)，完整命令与时间线见 [jmeter/README.md](jmeter/README.md)。两组演练均以 `20 QPS` 持续压测 `55s`（`T=0~8s` 基线正常、`T=8s` 注入故障、`T=26s` 恢复 `VENDOR_A` 为 `delayMs=50ms, failRate=0`）。
+
+| 演练场景 | 样本数 | 入口 QPS / 均值 / P99 | 跳闸耗时与触发比率 | 冷却与自愈回切轨迹（实测日志） | 最终落库守恒（`msg_record`） | 总体送达成功率 |
+| :--- | ---: | :---: | :--- | :--- | :--- | :---: |
+| **80% 报错故障切流**（`failRate=0.80, delayMs=50`） | 1092 | `20.08` / `18.9ms` / `142ms` | **< 1s** 跳闸（`failureRate=70.0%`） | `CLOSED → OPEN` → `15.0s` 冷却 → `HALF_OPEN`（未恢复 5 探测失败 `492ms` 再回 `OPEN`）→ 恢复后次轮 `15.0s` `OPEN → HALF_OPEN → CLOSED`（`494ms` 5 次探测成功） | `status=30`：`VENDOR_A 463` + `VENDOR_B 629` = `1092`（零 `40/45`） | **100.00%** |
+| **3000ms 慢响应切流**（`delayMs=3000, failRate=0`） | 1097 | `20.18` / `10.6ms` / `143ms` | 两轮 8 线程慢调用（`~7s`）推至 `slowCallRate=80.0%` 跳闸 | `CLOSED → OPEN`（`1.5s` 内经 `VENDOR_B` 排空积压 `103` 条）→ `15.0s` 冷却 → `OPEN → HALF_OPEN → CLOSED`（`166ms` 5 次快探测成功） | `status=30`：`VENDOR_A 692` + `VENDOR_B 405` = `1097`（零 `40/45`） | **100.00%** |
+
+- **对比 V1 故障雪崩基线**：同为 `VENDOR_A` `80%` 报错，V1 同步直连导致 `79.37%` 业务失败（2381 条落 `40`）、平均耗时飙至 `3052ms`；V4 在检测窗口内即将 `14` 条首轮报错与 `5` 条未恢复半开探测全部无感切流至 `VENDOR_B`，跳闸后 `OPEN` 期对 `VENDOR_A` **零穿透**，全周期 `1092/1092`（100%）终态送达 `30`，入口平均耗时 `18.9ms`。
 
 ---
 
@@ -340,7 +351,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 | **V2 隔离版（异步削峰）** | 责任链 + DFA 校验 + RocketMQ 分级入队（`VENDOR_A` 仍 `500ms`） | `/send` 200 并发 | 58416 | 1310.8 | 151 | 439 | 入口耗时 543ms → 34ms（50 并发真实值）；调大 Hikari 至 50 后 3882 QPS / 50ms |
 | **V2 隔离版（抗积压）** | 高/低优 Topic + 独立消费组（8 线程 / 4 线程） | 低优 7 万积压 + 高优逐条 10 条 | 10 | — | 1000 | — | 高优全部 30 已送达，端到端 P50=1.0s（含 0.5s 供应商延迟），零队头阻塞 |
 | **V3 流式与缓存版** | `BufferedReader` 分片投递 + 秒级撤回 + Caffeine 广播热更新 + Redis `SETNX` 防重 | `-Xmx128m` 20 万人群包 / 10 万双实例撤回 / 双实例热更新 / 同 `bizId` 50 并发 | 200000 / 100000 / 1000 / 50 | — | 57.2 / 79.5 | — | 20 万流式零 OOM（400 批）；10 万双实例撤回 **57.2ms** 停发（30024 送达 + 69976 撤回守恒）；双实例模板热更新 **79.5ms** 生效（广播 ~15ms）、1000 并发 `msg_template` 读穿透 **0 次**（200 空模板拦截 99%）；同 `bizId` 50 并发 **1 成功 / 49 拦截于 Redis `SETNX`、零 MySQL 冲突** |
-| **V4 容灾切流版** | `httpclient5` 独立连接池 + Resilience4j 主备切流 | 20 QPS 下注入 `VENDOR_A` 80% 报错 | | — | | | 故障窗口总体发送成功率 ≥ 99% |
+| **V4 容灾切流版** | `httpclient5` 独立连接池 + Resilience4j 主备切流 | 20 QPS 持续 55s 下注入 `VENDOR_A` 80% 报错 / 3000ms 慢响应并自愈 | 1092 / 1097 | 20.08 / 20.18 | 18.9 / 10.6 | 142 / 143 | 80% 报错 **<1s** 跳闸 `OPEN`、3000ms 慢调用 `slowRate=80%` 跳闸 `OPEN`；`OPEN` 期对 `VENDOR_A` 零穿透、15s 冷却后 5 次 `HALF_OPEN` 探测自动回切 `CLOSED`；两组总体送达成功率均 **100.00%**（`VENDOR_A 463+VENDOR_B 629` / `VENDOR_A 692+VENDOR_B 405`，零 `40/45`） |
 | **V5 攒批落库版** | `MSG_LOG_TOPIC` 攒批 + `rewriteBatchedStatements=true` | 连续写入 5 万条流水（对比直写） | 50000 | | | | 落库总耗时对比 & 乱序/5次重放零回退 |
 
 ---

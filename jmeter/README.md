@@ -1,11 +1,12 @@
 # NotifyHub 压测指南（JMeter）
 
-本目录存放 V1 / V2 压测脚本与复现说明，全部参数通过 `-J` 传入，无需修改 `.jmx`。
+本目录存放 V1 / V2 / V4 压测脚本与复现说明，全部参数通过 `-J` 传入，无需修改 `.jmx`。
 
 | 脚本 | 用途 | 常用 `-J` 参数（默认值） |
 | :--- | :--- | :--- |
 | `v1_baseline.jmx` | 通用发送压测（慢通道 / 故障雪崩 / 并发重放 / 连接池扫描） | `threads(200)`、`ramp(5)`、`duration(45)`、`scenario(slow)`、`bizId(v1_replay_fixed)`、`assertMode(success\|replay)`、`continueForever(true)`、`loops` |
 | `backlog_injector.jmx` | 低优队列积压注入（固定发送 `SMS_MARKETING_LOW`） | `threads(50)`、`ramp(0)`、`duration(30)` |
+| `v4_failover.jmx` | V4 恒定 QPS 故障切流与自愈演练（含 `ConstantThroughputTimer`） | `threads(10)`、`ramp(1)`、`duration(55)`、`throughputPerMin(1200)`、`scenario(v4fault)` |
 
 - `scenario=fixed` 时所有线程复用同一 `bizId`（用于并发重放）；`assertMode=replay` 额外放行业务码 `4005`。
 - 原始明细 `jmeter/*.jtl` 与 HTML 报告 `jmeter/report_*/` 已加入 `.gitignore`，仅作本地基线证据留存。
@@ -154,3 +155,44 @@ done
 - 占位符缺失 / 残留：`4004 模板占位符参数缺失`
 - 计费超限（205 字预估 4 条 > 上限 3）：`4010 短信预计计费条数 4 超出上限 3`
 - DFA 扫描均值（10 词词库，20 万次循环）：命中 12 字 `0.11 μs`、未命中 24 字 `0.17 μs`、未命中 200 字 `0.65 μs`。
+
+---
+
+## 四、V4 外部容灾切流与自愈演练
+
+### 复现命令
+
+```bash
+# 1. 初始化双供应商为健康态（delayMs=50, failRate=0, callbackDelayMs=100）
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_A","delayMs":50,"failRate":0,"callbackDelayMs":100,"callbackFailRate":0}'
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_B","delayMs":50,"failRate":0,"callbackDelayMs":100,"callbackFailRate":0}'
+
+# 2. 启动 20 QPS（1200/min）持续 55s 压测（后台运行或另开终端）
+jmeter -n -t jmeter/v4_failover.jmx -Jthreads=10 -Jramp=1 -Jduration=55 \
+  -JthroughputPerMin=1200 -Jscenario=fault_demo \
+  -l jmeter/results_v4_fault.jtl -e -o jmeter/report_v4_fault
+
+# 3. 演练中途（T=8s）注入 VENDOR_A 80% 报错（或改 delayMs=3000 演练慢调用熔断）
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_A","delayMs":50,"failRate":0.8}'
+
+# 4. 每秒观测熔断器状态面板与通道统计计数
+watch -n 1 'curl -s http://localhost:8080/api/v1/monitor/circuit-breakers'
+
+# 5. 等待 >15s 后（T=26s）恢复 VENDOR_A，观察 OPEN → HALF_OPEN（5 次探测）→ CLOSED 自动自愈
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_A","delayMs":50,"failRate":0.0}'
+
+# 6. 压测结束等待回执落盘后核对 MySQL 流水守恒
+mysql -uroot -p807523 notify_hub -e \
+  "SELECT status, vendor_code, COUNT(*) FROM msg_record WHERE biz_id LIKE 'v4_fault_demo_%' GROUP BY status, vendor_code;"
+```
+
+### 实测结果（2026-12-11，20 QPS 持续 55s，T=8s 注入故障，T=26s 恢复）
+
+| 场景 | 样本数 | 入口 QPS | 平均 | P50 | P95 | P99 | `VENDOR_A` 送达 / 失败 | `VENDOR_B` 送达 / 失败 | 核心验证结论 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :--- |
+| 80% 报错切流 + 自愈 | 1092 | 20.08 | 18.9ms | 12ms | 21ms | 142ms | 463 / 19 | 629 / 0 | <1s 跳闸 `OPEN`（`failRate=70%`）；未恢复 `HALF_OPEN` 5 次探测失败 `492ms` 重回 `OPEN`；恢复后 `494ms` 5 探测成功回切 `CLOSED`；全周期 `1092/1092`（**100%**）落 `30` |
+| 3000ms 慢调用切流 + 自愈 | 1097 | 20.18 | 10.6ms | 8ms | 11ms | 143ms | 692 / 0 | 405 / 0 | 两轮 8 线程慢调用推至 `slowRate=80%` 跳闸 `OPEN`，`1.5s` 内经 `VENDOR_B` 排空积压 `103` 条；15s 冷却到期 `166ms` 5 探测自愈 `CLOSED`；全周期 `1097/1097`（**100%**）落 `30` |

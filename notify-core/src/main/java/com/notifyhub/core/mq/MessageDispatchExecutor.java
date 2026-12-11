@@ -162,12 +162,20 @@ public class MessageDispatchExecutor {
      * 等待供应商异步回执或对账线程主动反查确认。
      */
     public void markUnknown(String messageId, String reason) {
+        markUnknown(messageId, null, reason);
+    }
+
+    /**
+     * 落库「结果未知」（调用超时）并记录实际触发超时的供应商编码，确保切流到 {@code VENDOR_B} 后
+     * 若备通道读超时，主动对账线程也能精确反查 {@code VENDOR_B} 而非误查 {@code VENDOR_A}。
+     */
+    public void markUnknown(String messageId, String vendorCode, String reason) {
         String normalizedReason = FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知");
         long initialDelay = Math.max(0L, statusProperties.getUnknownInitialQueryDelaySeconds());
         int affected = msgRecordMapper.markUnknownWithQueryDelay(
-                messageId, ErrorCode.VENDOR_TIMEOUT.getCode(), normalizedReason, initialDelay);
+                messageId, vendorCode, ErrorCode.VENDOR_TIMEOUT.getCode(), normalizedReason, initialDelay);
         if (affected == 0) {
-            log.warn("回写消息结果未知状态未生效: messageId={}", messageId);
+            log.warn("回写消息结果未知状态未生效: messageId={}, vendorCode={}", messageId, vendorCode);
         }
     }
 

@@ -1,5 +1,6 @@
 package com.notifyhub.core.mq;
 
+import com.notifyhub.core.client.VendorCallException;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.config.StatusReaperProperties;
@@ -50,13 +51,14 @@ public class ConsumerSendBridge {
         String messageId = task.getMessageId();
 
         if (!MessageDispatchExecutor.isRetryable(ex)) {
-            log.warn("{}结果未知，不再重投，等待回执或主动反查确认: messageId={}, error={}",
-                    tag, messageId, ex.getMessage());
+            String vendorCode = ex instanceof VendorCallException vce ? vce.getVendorCode() : null;
+            log.warn("{}结果未知，不再重投，等待回执或主动反查确认: messageId={}, vendorCode={}, error={}",
+                    tag, messageId, vendorCode, ex.getMessage());
             try {
-                dispatchExecutor.markUnknown(messageId, ex.getMessage());
+                dispatchExecutor.markUnknown(messageId, vendorCode, ex.getMessage());
             } catch (RuntimeException dbEx) {
-                log.error("[ALERT] 结果未知回写 45 失败，状态保持 15 交由扫尾兜底: messageId={}, error={}",
-                        messageId, dbEx.getMessage(), dbEx);
+                log.error("[ALERT] 结果未知回写 45 失败，状态保持 15 交由扫尾兜底: messageId={}, vendorCode={}, error={}",
+                        messageId, vendorCode, dbEx.getMessage(), dbEx);
             }
             return;
         }
