@@ -75,6 +75,13 @@ notify:
     redis-null-ttl-seconds: 60
   mq:
     consumers-enabled: true
+  log-bus:
+    # V5 异步日志总线落库开关（5.2 LogArchiveConsumer 落地后置为 true；5.3 压测时可一键切换对照 V4 同步直写）
+    enabled: false
+    claim-lock-ttl-hours: 24
+    send-timeout-ms: 3000
+    # 5.3 乱序演练辅助：上报 20 通道已受理事件前的人为延迟（毫秒，0 表示关闭）
+    vendor-accepted-event-delay-ms: 0
   status:
     accepted-timeout-seconds: 300
     max-auto-requeue-count: 3

@@ -5,6 +5,7 @@ import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.channel.EmailChannelSender;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.config.LogBusProperties;
 import com.notifyhub.core.config.StatusReaperProperties;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
@@ -13,11 +14,12 @@ import com.notifyhub.core.mq.BatchDispatchProcessor;
 import com.notifyhub.core.mq.MessageDispatchExecutor;
 import com.notifyhub.core.mq.MessageDispatchTask;
 import com.notifyhub.core.mq.MqTopics;
-import lombok.RequiredArgsConstructor;
+import com.notifyhub.core.mq.RedisDispatchClaimGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -37,7 +39,6 @@ import java.time.LocalDateTime;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class CompensationPolicy {
 
     public static final String HIGH_PRIORITY_STALE_DROP_REASON = "高优消息滞留超时，已直接丢弃不再补发";
@@ -52,6 +53,34 @@ public class CompensationPolicy {
     private final RocketMQTemplate rocketMQTemplate;
     private final TemplateCacheService templateCacheService;
     private final TaskCancelChecker taskCancelChecker;
+    private final LogBusProperties logBusProperties;
+    private final RedisDispatchClaimGuard dispatchClaimGuard;
+
+    public CompensationPolicy(MsgRecordMapper msgRecordMapper,
+                              StatusReaperProperties properties,
+                              RocketMQTemplate rocketMQTemplate,
+                              TemplateCacheService templateCacheService,
+                              TaskCancelChecker taskCancelChecker) {
+        this(msgRecordMapper, properties, rocketMQTemplate, templateCacheService, taskCancelChecker,
+                new LogBusProperties(), null);
+    }
+
+    @Autowired
+    public CompensationPolicy(MsgRecordMapper msgRecordMapper,
+                              StatusReaperProperties properties,
+                              RocketMQTemplate rocketMQTemplate,
+                              TemplateCacheService templateCacheService,
+                              TaskCancelChecker taskCancelChecker,
+                              LogBusProperties logBusProperties,
+                              RedisDispatchClaimGuard dispatchClaimGuard) {
+        this.msgRecordMapper = msgRecordMapper;
+        this.properties = properties;
+        this.rocketMQTemplate = rocketMQTemplate;
+        this.templateCacheService = templateCacheService;
+        this.taskCancelChecker = taskCancelChecker;
+        this.logBusProperties = logBusProperties;
+        this.dispatchClaimGuard = dispatchClaimGuard;
+    }
 
     /**
      * 获取当前数据库时间基准；仅在纯单测 mock 未 stub 时退化为本地时间。
@@ -118,6 +147,10 @@ public class CompensationPolicy {
         int claimed = msgRecordMapper.claimForRequeue(record.getId(), fromStatus, currentCount);
         if (claimed == 0) {
             return false;
+        }
+        // V5 日志总线模式下补投前释放旧 Redis 消费抢占锁，否则补投消息会被消费端误判重复丢弃
+        if (logBusProperties != null && logBusProperties.isEnabled() && dispatchClaimGuard != null) {
+            dispatchClaimGuard.release(record.getMessageId());
         }
         int nextAttempt = currentCount + 1;
         dispatchPlainCompensation(MqTopics.resolveTopic(route.channelType(), route.priority()),

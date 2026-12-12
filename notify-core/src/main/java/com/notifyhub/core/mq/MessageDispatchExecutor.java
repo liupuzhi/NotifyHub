@@ -8,6 +8,7 @@ import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.FailReasonHelper;
 import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.config.LogBusProperties;
 import com.notifyhub.core.config.StatusReaperProperties;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.entity.MsgRecord;
@@ -35,18 +36,33 @@ public class MessageDispatchExecutor {
     private final ChannelRouter channelRouter;
     private final MsgRecordMapper msgRecordMapper;
     private final StatusReaperProperties statusProperties;
+    private final LogBusProperties logBusProperties;
+    private final RedisDispatchClaimGuard dispatchClaimGuard;
+    private final MsgLogEventPublisher msgLogEventPublisher;
 
     public MessageDispatchExecutor(ChannelRouter channelRouter, MsgRecordMapper msgRecordMapper) {
-        this(channelRouter, msgRecordMapper, new StatusReaperProperties());
+        this(channelRouter, msgRecordMapper, new StatusReaperProperties(), new LogBusProperties(), null, null);
+    }
+
+    public MessageDispatchExecutor(ChannelRouter channelRouter,
+                                   MsgRecordMapper msgRecordMapper,
+                                   StatusReaperProperties statusProperties) {
+        this(channelRouter, msgRecordMapper, statusProperties, new LogBusProperties(), null, null);
     }
 
     @Autowired
     public MessageDispatchExecutor(ChannelRouter channelRouter,
                                    MsgRecordMapper msgRecordMapper,
-                                   StatusReaperProperties statusProperties) {
+                                   StatusReaperProperties statusProperties,
+                                   LogBusProperties logBusProperties,
+                                   RedisDispatchClaimGuard dispatchClaimGuard,
+                                   MsgLogEventPublisher msgLogEventPublisher) {
         this.channelRouter = channelRouter;
         this.msgRecordMapper = msgRecordMapper;
         this.statusProperties = statusProperties;
+        this.logBusProperties = logBusProperties;
+        this.dispatchClaimGuard = dispatchClaimGuard;
+        this.msgLogEventPublisher = msgLogEventPublisher;
     }
 
     /**
@@ -102,9 +118,20 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 消息在消费外发前已超过有效截止时间（如验证码积压超时），仅在仍处于 {@code 10 已受理} 时直接作废。
+     * 消息在消费外发前已超过有效截止时间（如验证码积压超时），仅在未被处理时直接作废。
      */
     void markExpiredIfAccepted(String messageId) {
+        if (isLogBusEnabled()) {
+            if (dispatchClaimGuard.tryClaim(messageId)) {
+                log.error("[ALERT] 消息超过有效发送时间，消费端直接作废不再外发: messageId={}", messageId);
+                msgLogEventPublisher.publishQuietly(MsgLogEvent.failed(
+                        messageId, null, null,
+                        ErrorCode.MESSAGE_EXPIRED.getCode(), EXPIRED_FAIL_REASON, false));
+            } else {
+                log.info("消息已过期且状态已推进，跳过重复投递: messageId={}", messageId);
+            }
+            return;
+        }
         int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
@@ -119,11 +146,12 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 抢占发送权：仅当状态为 {@code 10 已受理} 时改为 {@code 15 发送中}。
-     *
-     * <p>条件更新由数据库行锁保证原子性，并发到达的重复消息只有一个能成功。</p>
+     * 抢占发送权：V5 日志总线模式走 Redis {@code SETNX}，V4 模式走数据库 {@code 10 → 15} 行锁条件更新。
      */
     boolean tryClaim(String messageId) {
+        if (isLogBusEnabled()) {
+            return dispatchClaimGuard.tryClaim(messageId);
+        }
         int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .eq(MsgRecord::getStatus, MsgStatus.ACCEPTED)
@@ -132,9 +160,13 @@ public class MessageDispatchExecutor {
     }
 
     /**
-     * 释放发送权：把 {@code 15 发送中} 退回 {@code 10 已受理}，让重投的消息能再次抢占。
+     * 释放发送权：V5 日志总线模式删除 Redis 抢占键，V4 模式将 {@code 15} 退回 {@code 10}。
      */
     void releaseClaim(String messageId) {
+        if (isLogBusEnabled()) {
+            dispatchClaimGuard.release(messageId);
+            return;
+        }
         int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
                 .eq(MsgRecord::getStatus, MsgStatus.SENDING)
@@ -172,6 +204,11 @@ public class MessageDispatchExecutor {
     public void markUnknown(String messageId, String vendorCode, String reason) {
         String normalizedReason = FailReasonHelper.normalize(reason, "外部通道响应超时，结果未知");
         long initialDelay = Math.max(0L, statusProperties.getUnknownInitialQueryDelaySeconds());
+        if (isLogBusEnabled()) {
+            msgLogEventPublisher.publishQuietly(MsgLogEvent.unknown(
+                    messageId, vendorCode, ErrorCode.VENDOR_TIMEOUT.getCode(), normalizedReason, initialDelay));
+            return;
+        }
         int affected = msgRecordMapper.markUnknownWithQueryDelay(
                 messageId, vendorCode, ErrorCode.VENDOR_TIMEOUT.getCode(), normalizedReason, initialDelay);
         if (affected == 0) {
@@ -201,6 +238,11 @@ public class MessageDispatchExecutor {
 
     private void markFailedInternal(String messageId, String reason, int errorCode, boolean scheduleAutoRetry) {
         String normalizedReason = FailReasonHelper.normalize(reason, DEFAULT_SEND_FAIL_REASON);
+        if (isLogBusEnabled()) {
+            msgLogEventPublisher.publishQuietly(MsgLogEvent.failed(
+                    messageId, null, null, errorCode, normalizedReason, scheduleAutoRetry));
+            return;
+        }
         int affected = msgRecordMapper.markFailedWithRetrySchedule(
                 messageId,
                 normalizedReason,
@@ -217,6 +259,16 @@ public class MessageDispatchExecutor {
     }
 
     private void markSendSucceeded(String messageId, ChannelSendResult result) {
+        if (isLogBusEnabled()) {
+            if (!result.deliveredImmediately()) {
+                sleepForOutOfOrderDrill(messageId);
+            }
+            MsgLogEvent event = result.deliveredImmediately()
+                    ? MsgLogEvent.delivered(messageId, result.vendorCode(), result.vendorMsgId())
+                    : MsgLogEvent.vendorAccepted(messageId, result.vendorCode(), result.vendorMsgId());
+            msgLogEventPublisher.publishQuietly(event);
+            return;
+        }
         int targetStatus = result.deliveredImmediately() ? MsgStatus.DELIVERED : MsgStatus.VENDOR_ACCEPTED;
         int affected = msgRecordMapper.update(null, Wrappers.<MsgRecord>lambdaUpdate()
                 .eq(MsgRecord::getMessageId, messageId)
@@ -228,5 +280,23 @@ public class MessageDispatchExecutor {
             log.warn("回写外发成功状态未生效，状态可能已被其它流程推进: messageId={}, targetStatus={}",
                     messageId, targetStatus);
         }
+    }
+
+    private void sleepForOutOfOrderDrill(String messageId) {
+        long delayMs = logBusProperties.getVendorAcceptedEventDelayMs();
+        if (delayMs <= 0L) {
+            return;
+        }
+        try {
+            log.info("乱序演练延迟上报 20 通道已受理事件: messageId={}, delayMs={}", messageId, delayMs);
+            Thread.sleep(delayMs);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.warn("乱序演练延迟等待被中断，立即上报 20 事件: messageId={}", messageId);
+        }
+    }
+
+    private boolean isLogBusEnabled() {
+        return logBusProperties != null && logBusProperties.isEnabled();
     }
 }

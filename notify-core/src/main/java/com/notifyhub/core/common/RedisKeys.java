@@ -10,6 +10,7 @@ public final class RedisKeys {
     private static final String TASK_CANCEL_PREFIX = "notify:task:cancel:";
     private static final String TEMPLATE_CACHE_PREFIX = "notify:template:";
     private static final String IDEMPOTENCY_PREFIX = "notify:idem:";
+    private static final String DISPATCH_CLAIM_PREFIX = "notify:dispatch:claim:";
 
     private RedisKeys() {
     }
@@ -37,5 +38,10 @@ public final class RedisKeys {
     /** 单条消息发送防重键 String（SETNX），例如 notify:idem:ORDER_1001 */
     public static String idempotencyKey(String bizId) {
         return IDEMPOTENCY_PREFIX + bizId;
+    }
+
+    /** 消费端外发幂等抢占锁 String（SETNX），例如 notify:dispatch:claim:MSG_xxx */
+    public static String dispatchClaimKey(String messageId) {
+        return DISPATCH_CLAIM_PREFIX + messageId;
     }
 }

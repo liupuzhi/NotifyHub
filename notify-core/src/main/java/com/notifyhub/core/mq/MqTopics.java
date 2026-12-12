@@ -20,6 +20,9 @@ public final class MqTopics {
     /** 消息模板热更新广播主题（BROADCASTING 模式通知所有节点精准失效本地 Caffeine 模板缓存） */
     public static final String TEMPLATE_REFRESH = "MSG_TEMPLATE_REFRESH_TOPIC";
 
+    /** 消息流水异步日志总线主题（状态 10/20/30/40/45 统一经此主题攒批落库） */
+    public static final String MSG_LOG = "MSG_LOG_TOPIC";
+
     /** 群发批消息 Tag（在同一低优主题下区分单条消息与分片批消息） */
     public static final String TAG_BATCH = "BATCH";
 
