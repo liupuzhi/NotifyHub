@@ -5,11 +5,14 @@ import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.FailReasonHelper;
 import com.notifyhub.core.common.MsgStatus;
+import com.notifyhub.core.config.LogBusProperties;
 import com.notifyhub.core.mapper.MsgRecordMapper;
 import com.notifyhub.core.model.dto.SmsCallbackReq;
 import com.notifyhub.core.model.entity.MsgRecord;
-import lombok.RequiredArgsConstructor;
+import com.notifyhub.core.mq.MsgLogEvent;
+import com.notifyhub.core.mq.MsgLogEventPublisher;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -21,15 +24,34 @@ import org.springframework.util.StringUtils;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class CallbackService {
 
     private static final String DEFAULT_DELIVERY_FAIL_REASON = "外部通道投递失败";
 
     private final MsgRecordMapper msgRecordMapper;
+    private final LogBusProperties logBusProperties;
+    private final MsgLogEventPublisher msgLogEventPublisher;
+
+    public CallbackService(MsgRecordMapper msgRecordMapper) {
+        this(msgRecordMapper, new LogBusProperties(), null);
+    }
+
+    @Autowired
+    public CallbackService(MsgRecordMapper msgRecordMapper,
+                           LogBusProperties logBusProperties,
+                           MsgLogEventPublisher msgLogEventPublisher) {
+        this.msgRecordMapper = msgRecordMapper;
+        this.logBusProperties = logBusProperties;
+        this.msgLogEventPublisher = msgLogEventPublisher;
+    }
 
     /**
-     * 处理外部短信供应商推送的送达/失败回执，更新消息流转状态。
+     * 处理外部短信供应商推送的送达/失败回执：
+     * <ul>
+     *   <li>V5 日志总线模式（{@code notify.log-bus.enabled=true}）：仅做参数校验，零查库、零直写 MySQL，
+     *       直接向 {@code MSG_LOG_TOPIC} 投递 {@link MsgLogEvent} 后立刻返回，实现高并发回执削峰；</li>
+     *   <li>V4 同步直写模式（{@code notify.log-bus.enabled=false}）：直接查库并执行单向状态机条件更新。</li>
+     * </ul>
      */
     public void handleSmsCallback(SmsCallbackReq req) {
         String vendorCode = trimToNull(req.getVendorCode());
@@ -38,14 +60,64 @@ public class CallbackService {
         if (messageId == null && vendorMsgId == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "messageId和vendorMsgId不能同时为空");
         }
+        int targetStatus = resolveTargetStatus(req);
+
+        if (isLogBusEnabled()) {
+            publishCallbackEvent(targetStatus, vendorCode, messageId, vendorMsgId, req.getFailReason());
+            return;
+        }
 
         MsgRecord existing = findRecord(messageId, vendorMsgId);
         if (existing == null) {
             throw new BizException(ErrorCode.MESSAGE_NOT_FOUND);
         }
 
+        if (targetStatus == MsgStatus.VENDOR_ACCEPTED) {
+            log.info("同步模式收到通道已受理(20)干扰回执，不覆盖当前状态: messageId={}, currentStatus={}",
+                    existing.getMessageId(), existing.getStatus());
+            return;
+        }
+
         applyDeliveryResult(existing, vendorCode, vendorMsgId,
-                Boolean.TRUE.equals(req.getDelivered()), req.getFailReason());
+                targetStatus == MsgStatus.DELIVERED, req.getFailReason());
+    }
+
+    private void publishCallbackEvent(int targetStatus,
+                                      String vendorCode,
+                                      String messageId,
+                                      String vendorMsgId,
+                                      String failReason) {
+        MsgLogEvent event = switch (targetStatus) {
+            case MsgStatus.DELIVERED -> MsgLogEvent.delivered(messageId, vendorCode, vendorMsgId);
+            case MsgStatus.FAILED -> MsgLogEvent.failed(
+                    messageId,
+                    vendorCode,
+                    vendorMsgId,
+                    null,
+                    FailReasonHelper.normalize(failReason, DEFAULT_DELIVERY_FAIL_REASON),
+                    false);
+            case MsgStatus.VENDOR_ACCEPTED -> MsgLogEvent.vendorAccepted(messageId, vendorCode, vendorMsgId);
+            default -> throw new BizException(ErrorCode.BAD_REQUEST, "不支持的回执状态: " + targetStatus);
+        };
+        msgLogEventPublisher.publish(event);
+    }
+
+    private int resolveTargetStatus(SmsCallbackReq req) {
+        Integer explicitStatus = req.getStatus();
+        if (explicitStatus != null) {
+            if (explicitStatus != MsgStatus.VENDOR_ACCEPTED
+                    && explicitStatus != MsgStatus.DELIVERED
+                    && explicitStatus != MsgStatus.FAILED) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "status仅支持 20(通道已受理干扰)、30(已送达) 或 40(终态失败)");
+            }
+            return explicitStatus;
+        }
+        return Boolean.TRUE.equals(req.getDelivered()) ? MsgStatus.DELIVERED : MsgStatus.FAILED;
+    }
+
+    private boolean isLogBusEnabled() {
+        return logBusProperties != null && logBusProperties.isEnabled();
     }
 
     /**

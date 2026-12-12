@@ -269,6 +269,23 @@ class CallbackControllerTest {
         MsgRecord after = msgRecordMapper.selectByMessageId("MSG_CB_FINAL");
         assertEquals(MsgStatus.DELIVERED, after.getStatus(), "终态 30 已送达绝不得被晚到的失败回执覆盖");
         assertNull(after.getFailReason());
+
+        // 同理：20 通道已受理干扰回执也不得回退终态 30
+        String status20Interference = """
+                {
+                  "vendorCode": "VENDOR_A",
+                  "messageId": "MSG_CB_FINAL",
+                  "vendorMsgId": "VA_CB_FINAL",
+                  "delivered": false,
+                  "status": 20
+                }
+                """;
+        mockMvc.perform(post("/api/v1/callback/sms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(status20Interference))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUCCESS.getCode()));
+        assertEquals(MsgStatus.DELIVERED, msgRecordMapper.selectByMessageId("MSG_CB_FINAL").getStatus());
     }
 
     @Test

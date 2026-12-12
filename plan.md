@@ -319,7 +319,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
   - **接口作用**：指定 `messageId` 和 `vendorMsgId` 连续向中台 `/api/v1/callback/sms` 重放 N 次回调（支持模拟 `30` 已送达与 `40` 失败或乱序重放），专用于验证高并发下重复投递与逆序回调不会破坏数据库终态。
 - [x] **改造 `POST /api/v1/messages/send`（责任链入队/拦截阶段）及消费者发送结果上报**
   - **改造后作用**：取消发送链路对 `msg_record` 的同步 `INSERT` / `UPDATE`，改为发送统一状态事件 `MsgLogEvent`（状态 `10` 已受理、`20` 通道已受理、或拦截/失败 `40`）至 `MSG_LOG_TOPIC`。
-- [ ] **改造 `POST /api/v1/callback/sms`**
+- [x] **改造 `POST /api/v1/callback/sms`**
   - **改造后作用**：回调接口收到第三方回执后不再直连 MySQL，只校验并投递 `MsgLogEvent`（`30`/`40`）到 `MSG_LOG_TOPIC` 后立即回复 HTTP 200，实现高并发回调极速应答与削峰。
 
 #### 5.2 核心批处理与防乱序状态机实现

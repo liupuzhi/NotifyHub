@@ -28,4 +28,10 @@ public class SmsCallbackReq {
 
     /** 失败原因（delivered=false 时生效） */
     private String failReason;
+
+    /**
+     * 可选目标状态码（供重放/乱序干扰测试显式指定 20-通道已受理、30-已送达、40-终态失败；
+     * 常规外部回执不传该字段，由 {@link #delivered} 映射为 30 或 40）。
+     */
+    private Integer status;
 }
