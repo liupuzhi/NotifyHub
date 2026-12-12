@@ -1,6 +1,8 @@
 package com.notifyhub.mock.controller;
 
 import com.notifyhub.mock.model.MockVendorType;
+import com.notifyhub.mock.model.dto.MockCallbackReplayReq;
+import com.notifyhub.mock.model.dto.MockCallbackReplayResp;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockQueryResp;
@@ -65,6 +67,14 @@ public class MockVendorController {
     @PostMapping("/config")
     public MockConfigResp configure(@RequestBody(required = false) MockConfigReq req) {
         return mockVendorService.updateOrGetConfig(req);
+    }
+
+    /**
+     * 手动连续或并发向中台重放短信回执（支持 30/40/20 混合干扰），验证状态机防重放与防乱序。
+     */
+    @PostMapping("/callback/replay")
+    public MockCallbackReplayResp replayCallback(@RequestBody(required = false) MockCallbackReplayReq req) {
+        return mockVendorService.replayCallbacks(req);
     }
 
     /**

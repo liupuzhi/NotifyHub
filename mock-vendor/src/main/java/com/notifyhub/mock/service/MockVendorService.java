@@ -8,6 +8,10 @@ import com.notifyhub.mock.model.IdempotencyStatus;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
+import com.notifyhub.mock.model.dto.MockCallbackReplayAttemptResp;
+import com.notifyhub.mock.model.dto.MockCallbackReplayReq;
+import com.notifyhub.mock.model.dto.MockCallbackReplayResp;
+import com.notifyhub.mock.model.dto.MockCallbackReq;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockQueryResp;
@@ -20,8 +24,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -33,6 +40,13 @@ import java.util.function.DoubleSupplier;
 @Slf4j
 @Service
 public class MockVendorService {
+
+    static final int REPLAY_STATUS_VENDOR_ACCEPTED = 20;
+    static final int REPLAY_STATUS_DELIVERED = 30;
+    static final int REPLAY_STATUS_FAILED = 40;
+    static final int MAX_REPLAY_COUNT = 100;
+    static final long MAX_REPLAY_INTERVAL_MS = 10_000L;
+    static final String DEFAULT_REPLAY_FAIL_REASON = "模拟重放投递失败: 干扰回调";
 
     private final Map<MockVendorType, VendorRuntimeState> vendorStates;
     private final MockCallbackDispatcher callbackDispatcher;
@@ -183,6 +197,55 @@ public class MockVendorService {
     }
 
     /**
+     * 手动连续或并发向 notify-core 重放短信回执（支持 30 已送达、40 终态失败及 20 通道已受理逆序干扰）。
+     */
+    public MockCallbackReplayResp replayCallbacks(MockCallbackReplayReq req) {
+        if (req == null) {
+            throw new IllegalArgumentException("重放请求参数不能为空");
+        }
+        String messageId = trimToNull(req.getMessageId());
+        String vendorMsgId = trimToNull(req.getVendorMsgId());
+        if (messageId == null && vendorMsgId == null) {
+            throw new IllegalArgumentException("messageId和vendorMsgId不能同时为空");
+        }
+
+        MockVendorType vendorType = resolveReplayVendorType(req.getVendorCode(), vendorMsgId);
+        List<Integer> statuses = validateReplayStatuses(req.getStatuses());
+        int count = resolveReplayCount(req.getCount(), statuses);
+        boolean concurrent = Boolean.TRUE.equals(req.getConcurrent());
+        long intervalMs = resolveReplayIntervalMs(req.getIntervalMs(), concurrent);
+        String failReason = trimToNull(req.getFailReason());
+        if (failReason == null) {
+            failReason = DEFAULT_REPLAY_FAIL_REASON;
+        }
+
+        List<MockCallbackReq> payloads = buildReplayPayloads(
+                vendorType, messageId, vendorMsgId, count, req.getDelivered(), statuses, failReason);
+        List<MockCallbackReplayAttemptResp> attempts =
+                callbackDispatcher.replayCallbacks(payloads, concurrent, intervalMs);
+
+        int successCount = (int) attempts.stream()
+                .filter(MockCallbackReplayAttemptResp::httpSuccess)
+                .count();
+        int failedCount = attempts.size() - successCount;
+
+        log.info("手动回执重放完成: vendor={}, messageId={}, vendorMsgId={}, concurrent={}, requested={}, success={}, failed={}",
+                vendorType.getCode(), messageId, vendorMsgId, concurrent, count, successCount, failedCount);
+
+        return MockCallbackReplayResp.builder()
+                .vendorCode(vendorType.getCode())
+                .messageId(messageId)
+                .vendorMsgId(vendorMsgId)
+                .callbackUrl(callbackDispatcher.getCallbackUrl())
+                .concurrent(concurrent)
+                .requestedCount(count)
+                .successCount(successCount)
+                .failedCount(failedCount)
+                .attempts(attempts)
+                .build();
+    }
+
+    /**
      * 清空全部幂等记录，返回被清除的行数。
      */
     public int resetIdempotency() {
@@ -248,6 +311,86 @@ public class MockVendorService {
         VendorConfigSnapshot updated = state.updateConfig(current -> mergeConfig(current, req));
         log.info("更新模拟供应商配置: vendor={}, config={}", vendorType.getCode(), updated);
         return vendorType.getCode();
+    }
+
+    private MockVendorType resolveReplayVendorType(String vendorCode, String vendorMsgId) {
+        if (StringUtils.hasText(vendorCode)) {
+            return MockVendorType.fromCode(vendorCode);
+        }
+        if (vendorMsgId != null) {
+            String upper = vendorMsgId.toUpperCase(Locale.ROOT);
+            for (MockVendorType type : MockVendorType.values()) {
+                if (upper.startsWith(type.getMsgIdPrefix())) {
+                    return type;
+                }
+            }
+        }
+        return MockVendorType.VENDOR_A;
+    }
+
+    private List<Integer> validateReplayStatuses(List<Integer> statuses) {
+        if (statuses == null) {
+            return null;
+        }
+        if (statuses.isEmpty()) {
+            throw new IllegalArgumentException("statuses不能为空列表");
+        }
+        for (Integer status : statuses) {
+            if (status == null
+                    || (status != REPLAY_STATUS_VENDOR_ACCEPTED
+                    && status != REPLAY_STATUS_DELIVERED
+                    && status != REPLAY_STATUS_FAILED)) {
+                throw new IllegalArgumentException(
+                        "statuses仅支持 20(通道已受理干扰)、30(已送达) 或 40(终态失败)，非法值: " + status);
+            }
+        }
+        return statuses;
+    }
+
+    private int resolveReplayCount(Integer requestedCount, List<Integer> statuses) {
+        int resolved = requestedCount != null
+                ? requestedCount
+                : (statuses != null ? statuses.size() : 1);
+        if (resolved < 1 || resolved > MAX_REPLAY_COUNT) {
+            throw new IllegalArgumentException("count必须在1到" + MAX_REPLAY_COUNT + "之间");
+        }
+        return resolved;
+    }
+
+    private long resolveReplayIntervalMs(Long requestedIntervalMs, boolean concurrent) {
+        long resolved = requestedIntervalMs != null ? requestedIntervalMs : 0L;
+        if (resolved < 0L || resolved > MAX_REPLAY_INTERVAL_MS) {
+            throw new IllegalArgumentException("intervalMs必须在0到" + MAX_REPLAY_INTERVAL_MS + "之间");
+        }
+        if (concurrent && resolved > 0L) {
+            throw new IllegalArgumentException("并发重放模式不支持设置intervalMs");
+        }
+        return resolved;
+    }
+
+    private List<MockCallbackReq> buildReplayPayloads(MockVendorType vendorType,
+                                                      String messageId,
+                                                      String vendorMsgId,
+                                                      int count,
+                                                      Boolean delivered,
+                                                      List<Integer> statuses,
+                                                      String failReason) {
+        int singleStatus = Boolean.FALSE.equals(delivered) ? REPLAY_STATUS_FAILED : REPLAY_STATUS_DELIVERED;
+        List<MockCallbackReq> payloads = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int targetStatus = statuses != null ? statuses.get(i % statuses.size()) : singleStatus;
+            boolean isDelivered = targetStatus == REPLAY_STATUS_DELIVERED;
+            String attemptFailReason = targetStatus == REPLAY_STATUS_FAILED ? failReason : null;
+            payloads.add(MockCallbackReq.builder()
+                    .vendorCode(vendorType.getCode())
+                    .messageId(messageId)
+                    .vendorMsgId(vendorMsgId)
+                    .delivered(isDelivered)
+                    .failReason(attemptFailReason)
+                    .status(targetStatus)
+                    .build());
+        }
+        return payloads;
     }
 
     private VendorConfigSnapshot mergeConfig(VendorConfigSnapshot current, MockConfigReq req) {

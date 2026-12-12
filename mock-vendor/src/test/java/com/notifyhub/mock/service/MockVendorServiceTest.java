@@ -7,6 +7,10 @@ import com.notifyhub.mock.model.IdempotencyStatus;
 import com.notifyhub.mock.model.MockVendorType;
 import com.notifyhub.mock.model.VendorConfigSnapshot;
 import com.notifyhub.mock.model.VendorRuntimeState;
+import com.notifyhub.mock.model.dto.MockCallbackReplayAttemptResp;
+import com.notifyhub.mock.model.dto.MockCallbackReplayReq;
+import com.notifyhub.mock.model.dto.MockCallbackReplayResp;
+import com.notifyhub.mock.model.dto.MockCallbackReq;
 import com.notifyhub.mock.model.dto.MockConfigReq;
 import com.notifyhub.mock.model.dto.MockConfigResp;
 import com.notifyhub.mock.model.dto.MockQueryResp;
@@ -17,18 +21,24 @@ import com.notifyhub.mock.model.entity.VendorIdempotency;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -325,5 +335,125 @@ class MockVendorServiceTest {
         MockQueryResp failed = mockVendorService.queryStatus(MockVendorType.VENDOR_A, "MSG_Q_FAILED");
         assertEquals(DeliveryStatus.CODE_FAILED, failed.getDeliveryStatus());
         assertEquals("号码停机", failed.getFailReason());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldBuildMixedStatusReplayPlanAndInferVendorCodeFromVendorMsgId() {
+        when(callbackDispatcher.getCallbackUrl()).thenReturn("http://localhost:8080/api/v1/callback/sms");
+        when(callbackDispatcher.replayCallbacks(any(), eq(false), eq(10L))).thenReturn(List.of(
+                new MockCallbackReplayAttemptResp(1, 30, true, null, true, 200, "{\"code\":0}", null),
+                new MockCallbackReplayAttemptResp(2, 40, false, "自定义干扰", true, 200, "{\"code\":0}", null),
+                new MockCallbackReplayAttemptResp(3, 20, false, null, false, 500, null, "500 error"),
+                new MockCallbackReplayAttemptResp(4, 30, true, null, true, 200, "{\"code\":0}", null),
+                new MockCallbackReplayAttemptResp(5, 40, false, "自定义干扰", true, 200, "{\"code\":0}", null)
+        ));
+
+        MockCallbackReplayResp resp = mockVendorService.replayCallbacks(MockCallbackReplayReq.builder()
+                .messageId("  MSG_REPLAY_1  ")
+                .vendorMsgId("  VB_999  ")
+                .statuses(List.of(30, 40, 20))
+                .count(5)
+                .failReason("  自定义干扰  ")
+                .intervalMs(10L)
+                .build());
+
+        ArgumentCaptor<List<MockCallbackReq>> captor = ArgumentCaptor.forClass(List.class);
+        verify(callbackDispatcher).replayCallbacks(captor.capture(), eq(false), eq(10L));
+        List<MockCallbackReq> payloads = captor.getValue();
+
+        assertEquals(5, payloads.size());
+        assertEquals(List.of(30, 40, 20, 30, 40), payloads.stream().map(MockCallbackReq::getStatus).toList());
+        assertEquals(List.of(true, false, false, true, false),
+                payloads.stream().map(MockCallbackReq::getDelivered).toList());
+        assertNull(payloads.get(0).getFailReason());
+        assertEquals("自定义干扰", payloads.get(1).getFailReason());
+        assertNull(payloads.get(2).getFailReason());
+        assertTrue(payloads.stream().allMatch(p -> "VENDOR_B".equals(p.getVendorCode())));
+        assertTrue(payloads.stream().allMatch(p -> "MSG_REPLAY_1".equals(p.getMessageId())));
+        assertTrue(payloads.stream().allMatch(p -> "VB_999".equals(p.getVendorMsgId())));
+
+        assertEquals("VENDOR_B", resp.getVendorCode());
+        assertEquals("MSG_REPLAY_1", resp.getMessageId());
+        assertEquals("VB_999", resp.getVendorMsgId());
+        assertFalse(resp.isConcurrent());
+        assertEquals(5, resp.getRequestedCount());
+        assertEquals(4, resp.getSuccessCount());
+        assertEquals(1, resp.getFailedCount());
+        verifyNoInteractions(idempotencyStore);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldDefaultToSingleDeliveredReplayOnVendorAWhenOptionalFieldsOmitted() {
+        when(callbackDispatcher.getCallbackUrl()).thenReturn("http://localhost:8080/api/v1/callback/sms");
+        when(callbackDispatcher.replayCallbacks(any(), anyBoolean(), anyLong())).thenReturn(List.of(
+                new MockCallbackReplayAttemptResp(1, 30, true, null, true, 200, "{\"code\":0}", null)
+        ));
+
+        MockCallbackReplayResp resp = mockVendorService.replayCallbacks(MockCallbackReplayReq.builder()
+                .messageId("MSG_REPLAY_DEFAULT")
+                .build());
+
+        ArgumentCaptor<List<MockCallbackReq>> captor = ArgumentCaptor.forClass(List.class);
+        verify(callbackDispatcher).replayCallbacks(captor.capture(), eq(false), eq(0L));
+        MockCallbackReq only = captor.getValue().get(0);
+        assertEquals("VENDOR_A", only.getVendorCode());
+        assertEquals("MSG_REPLAY_DEFAULT", only.getMessageId());
+        assertNull(only.getVendorMsgId());
+        assertEquals(30, only.getStatus());
+        assertTrue(only.getDelivered());
+        assertNull(only.getFailReason());
+        assertEquals(1, resp.getRequestedCount());
+        assertEquals(1, resp.getSuccessCount());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldUseDefaultFailReasonWhenReplayingFailedDeliveryWithoutCustomReason() {
+        when(callbackDispatcher.getCallbackUrl()).thenReturn("http://localhost:8080/api/v1/callback/sms");
+        when(callbackDispatcher.replayCallbacks(any(), anyBoolean(), anyLong())).thenReturn(List.of(
+                new MockCallbackReplayAttemptResp(1, 40, false,
+                        MockVendorService.DEFAULT_REPLAY_FAIL_REASON, true, 200, "{\"code\":0}", null)
+        ));
+
+        mockVendorService.replayCallbacks(MockCallbackReplayReq.builder()
+                .vendorMsgId("VA_FAIL_1")
+                .delivered(false)
+                .build());
+
+        ArgumentCaptor<List<MockCallbackReq>> captor = ArgumentCaptor.forClass(List.class);
+        verify(callbackDispatcher).replayCallbacks(captor.capture(), eq(false), eq(0L));
+        MockCallbackReq only = captor.getValue().get(0);
+        assertEquals("VENDOR_A", only.getVendorCode());
+        assertEquals(40, only.getStatus());
+        assertFalse(only.getDelivered());
+        assertEquals(MockVendorService.DEFAULT_REPLAY_FAIL_REASON, only.getFailReason());
+    }
+
+    @Test
+    void shouldRejectInvalidReplayRequests() {
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(null));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("  ").vendorMsgId(" ").build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").vendorCode("VENDOR_C").build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").count(0).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").count(101).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").statuses(List.of()).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").statuses(List.of(30, 10)).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").statuses(Arrays.asList(30, null)).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").intervalMs(-1L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").intervalMs(10_001L).build()));
+        assertThrows(IllegalArgumentException.class, () -> mockVendorService.replayCallbacks(
+                MockCallbackReplayReq.builder().messageId("M1").concurrent(true).intervalMs(50L).build()));
+        verifyNoInteractions(callbackDispatcher);
     }
 }

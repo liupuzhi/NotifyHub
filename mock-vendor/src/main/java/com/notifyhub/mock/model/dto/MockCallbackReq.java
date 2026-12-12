@@ -1,5 +1,6 @@
 package com.notifyhub.mock.model.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -28,4 +29,11 @@ public class MockCallbackReq {
 
     /** 失败原因（delivered=false 时填充） */
     private String failReason;
+
+    /**
+     * 可选目标状态码（仅重放/乱序干扰场景填充：20-通道已受理、30-已送达、40-终态失败）。
+     * 常规异步回执保持为 null 且不序列化该字段，兼容既有契约。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer status;
 }

@@ -23,7 +23,11 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -44,6 +48,7 @@ class MockVendorControllerTest {
     private static HttpServer callbackServer;
     private static int callbackPort;
     private static final BlockingQueue<String> receivedCallbacks = new LinkedBlockingQueue<>();
+    private static final Queue<Integer> forcedCallbackHttpStatuses = new ConcurrentLinkedQueue<>();
 
     @Autowired
     private MockMvc mockMvc;
@@ -61,9 +66,13 @@ class MockVendorControllerTest {
             callbackServer.createContext("/api/v1/callback/sms", exchange -> {
                 byte[] requestBytes = exchange.getRequestBody().readAllBytes();
                 receivedCallbacks.offer(new String(requestBytes, StandardCharsets.UTF_8));
-                byte[] responseBytes = "{\"code\":0,\"message\":\"success\"}".getBytes(StandardCharsets.UTF_8);
+                Integer forcedStatus = forcedCallbackHttpStatuses.poll();
+                int responseStatus = forcedStatus != null ? forcedStatus : 200;
+                byte[] responseBytes = (responseStatus >= 200 && responseStatus < 300
+                        ? "{\"code\":0,\"message\":\"success\"}"
+                        : "{\"code\":5000,\"message\":\"forced callback error\"}").getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, responseBytes.length);
+                exchange.sendResponseHeaders(responseStatus, responseBytes.length);
                 exchange.getResponseBody().write(responseBytes);
                 exchange.close();
             });
@@ -86,6 +95,7 @@ class MockVendorControllerTest {
     @BeforeEach
     void resetState() {
         receivedCallbacks.clear();
+        forcedCallbackHttpStatuses.clear();
         mockVendorService.resetIdempotency();
         for (MockVendorType vendorType : MockVendorType.values()) {
             mockVendorService.getState(vendorType)
@@ -515,6 +525,123 @@ class MockVendorControllerTest {
                 .andExpect(jsonPath("$.vendorCode").value("VENDOR_B"))
                 .andExpect(jsonPath("$.deliveryStatus").value("FAILED"))
                 .andExpect(jsonPath("$.failReason").isNotEmpty());
+    }
+
+    @Test
+    void shouldReplayMixedStatusCallbacksInOrderWithoutMutatingVendorStats() throws Exception {
+        VendorRuntimeState stateA = mockVendorService.getState(MockVendorType.VENDOR_A);
+        long beforeDelivered = stateA.getCallbackDeliveredCount();
+        long beforeUndelivered = stateA.getCallbackUndeliveredCount();
+        long beforeErrors = stateA.getCallbackErrorCount();
+
+        mockMvc.perform(post("/mock/callback/replay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "vendorCode": "VENDOR_A",
+                                  "messageId": "MSG_REPLAY_MIX",
+                                  "vendorMsgId": "VA_REPLAY_001",
+                                  "statuses": [30, 40, 20, 40, 30],
+                                  "failReason": "乱序失败干扰"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_A"))
+                .andExpect(jsonPath("$.messageId").value("MSG_REPLAY_MIX"))
+                .andExpect(jsonPath("$.vendorMsgId").value("VA_REPLAY_001"))
+                .andExpect(jsonPath("$.concurrent").value(false))
+                .andExpect(jsonPath("$.requestedCount").value(5))
+                .andExpect(jsonPath("$.successCount").value(5))
+                .andExpect(jsonPath("$.failedCount").value(0))
+                .andExpect(jsonPath("$.attempts.length()").value(5))
+                .andExpect(jsonPath("$.attempts[0].status").value(30))
+                .andExpect(jsonPath("$.attempts[1].status").value(40))
+                .andExpect(jsonPath("$.attempts[2].status").value(20))
+                .andExpect(jsonPath("$.attempts[3].status").value(40))
+                .andExpect(jsonPath("$.attempts[4].status").value(30));
+
+        List<JsonNode> callbacks = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String raw = receivedCallbacks.poll(2, TimeUnit.SECONDS);
+            assertNotNull(raw, "第 " + (i + 1) + " 次重放回调未送达");
+            callbacks.add(objectMapper.readTree(raw));
+        }
+
+        assertEquals(List.of(30, 40, 20, 40, 30),
+                callbacks.stream().map(n -> n.path("status").asInt()).toList());
+        assertEquals(List.of(true, false, false, false, true),
+                callbacks.stream().map(n -> n.path("delivered").asBoolean()).toList());
+        assertTrue(callbacks.get(0).path("failReason").isNull());
+        assertEquals("乱序失败干扰", callbacks.get(1).path("failReason").asText());
+        assertTrue(callbacks.get(2).path("failReason").isNull());
+
+        // 手动重放不得污染正常供应商统计与幂等查单状态
+        assertEquals(beforeDelivered, stateA.getCallbackDeliveredCount());
+        assertEquals(beforeUndelivered, stateA.getCallbackUndeliveredCount());
+        assertEquals(beforeErrors, stateA.getCallbackErrorCount());
+        mockMvc.perform(get("/mock/vendor-a/messages/{messageId}", "MSG_REPLAY_MIX"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliveryStatus").value("NOT_FOUND"));
+    }
+
+    @Test
+    void shouldReplayCallbacksConcurrentlyAndReportPartialHttpFailure() throws Exception {
+        forcedCallbackHttpStatuses.add(200);
+        forcedCallbackHttpStatuses.add(500);
+        forcedCallbackHttpStatuses.add(200);
+
+        mockMvc.perform(post("/mock/callback/replay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "messageId": "MSG_REPLAY_CONC",
+                                  "vendorMsgId": "VB_REPLAY_CONC",
+                                  "count": 3,
+                                  "delivered": true,
+                                  "concurrent": true
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vendorCode").value("VENDOR_B"))
+                .andExpect(jsonPath("$.concurrent").value(true))
+                .andExpect(jsonPath("$.requestedCount").value(3))
+                .andExpect(jsonPath("$.successCount").value(2))
+                .andExpect(jsonPath("$.failedCount").value(1))
+                .andExpect(jsonPath("$.attempts.length()").value(3));
+
+        for (int i = 0; i < 3; i++) {
+            String raw = receivedCallbacks.poll(2, TimeUnit.SECONDS);
+            assertNotNull(raw, "并发重放回调缺失: index=" + i);
+            JsonNode node = objectMapper.readTree(raw);
+            assertEquals("VENDOR_B", node.path("vendorCode").asText());
+            assertEquals("MSG_REPLAY_CONC", node.path("messageId").asText());
+            assertEquals("VB_REPLAY_CONC", node.path("vendorMsgId").asText());
+        }
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenReplayRequestIsInvalid() throws Exception {
+        mockMvc.perform(post("/mock/callback/replay"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/callback/replay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"count\":3}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/callback/replay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messageId\":\"M1\",\"statuses\":[30,99]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        mockMvc.perform(post("/mock/callback/replay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messageId\":\"M1\",\"concurrent\":true,\"intervalMs\":100}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
     }
 
     private String awaitCallbackFor(String expectedMessageId) throws Exception {

@@ -315,7 +315,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 > **核心策略**：彻底解除主链路与回执回调对 MySQL 的单条同步写压；通过 RocketMQ 日志总线攒批 + JDBC 批处理提升写吞吐，并用严格单向状态机兜底免疫回执乱序和重复回调。
 
 #### 5.1 本阶段接口清单与作用
-- [ ] **`POST /mock/callback/replay`**（`mock-vendor` 新增 — 回执手动重放与干扰测试接口）
+- [x] **`POST /mock/callback/replay`**（`mock-vendor` 新增 — 回执手动重放与干扰测试接口）
   - **接口作用**：指定 `messageId` 和 `vendorMsgId` 连续向中台 `/api/v1/callback/sms` 重放 N 次回调（支持模拟 `30` 已送达与 `40` 失败或乱序重放），专用于验证高并发下重复投递与逆序回调不会破坏数据库终态。
 - [ ] **改造 `POST /api/v1/messages/send`（责任链入队/拦截阶段）及消费者发送结果上报**
   - **改造后作用**：取消发送链路对 `msg_record` 的同步 `INSERT` / `UPDATE`，改为发送统一状态事件 `MsgLogEvent`（状态 `10` 已受理、`20` 通道已受理、或拦截/失败 `40`）至 `MSG_LOG_TOPIC`。
