@@ -325,7 +325,7 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
 #### 5.2 核心批处理与防乱序状态机实现
 - [x] 在 `notify-core` 的 `application.yml` 数据库 URL 增加 `rewriteBatchedStatements=true` 开启 MySQL 真批处理。
 - [x] 编写 `LogArchiveConsumer` 消费 `MSG_LOG_TOPIC`：采用批量拉取/本地缓冲攒批机制（攒满 `100` 条或等待超过 `500ms` 触发一次刷盘）。
-- [ ] 在落库服务实现**批次内合并 + 单向状态机防乱序**：
+- [x] 在落库服务实现**批次内合并 + 单向状态机防乱序**：
   - 同一批次内按 `message_id` 先行聚合多个状态事件，保留最高合法状态及全部非空基础字段（`30/40` 终态优先，且两终态互不覆盖）。
   - 初始新流水执行批量 `INSERT ... ON DUPLICATE KEY UPDATE`；状态推进事件（`20/30/40`）执行 JDBC 批处理条件更新：`WHERE message_id = ? AND status NOT IN (30, 40) AND status < #{newStatus}`。
   - 若极少数情况出现 `30` 回执先于 `10` 入库事件跨批次到达（更新影响行数为 0），将该条推进事件短暂延迟重投 `MSG_LOG_TOPIC` 兜底，待 `10` 落库后完成闭环；后续延迟到达的 `20` 将被条件拦截丢弃。

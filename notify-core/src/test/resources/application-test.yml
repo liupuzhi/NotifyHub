@@ -1,6 +1,9 @@
-# 测试环境专用配置：关闭 MQ 消费者与默认外部查单，避免测试期间拉取真实消息或误连本地 8081
+# 测试环境专用配置：关闭 MQ 消费者、默认外部查单与日志总线开关，避免 V1~V4 同步闭环测试因消费者关闭而悬空；
+# V5 日志总线集成测试在类上显式指定 notify.log-bus.enabled=true
 notify:
   mq:
     consumers-enabled: false
+  log-bus:
+    enabled: false
   status:
     vendor-query-enabled: false

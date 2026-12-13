@@ -4,6 +4,8 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.List;
+
 /**
  * V5 MQ 异步日志总线配置（控制主链路写库切换、消费端 Redis 抢占锁与乱序演练参数）。
  */
@@ -56,4 +58,22 @@ public class LogBusProperties {
 
     /** 优雅停机时等待排空本地缓冲并提交消费位点的最大时长（毫秒） */
     private long archiveShutdownTimeoutMs = 5000L;
+
+    /** 跨批次乱序推进事件（初始流水尚未落库）最大延迟重投次数，超过后告警丢弃防死循环 */
+    private int archiveMaxOutOfOrderRedeliveries = 3;
+
+    /** 跨批次乱序推进事件阶梯延迟重投的 RocketMQ delayLevel（1=1s, 2=5s, 3=10s） */
+    private List<Integer> archiveOutOfOrderDelayLevels = List.of(1, 2, 3);
+
+    /**
+     * 根据当前已重投次数（从 0 开始）解析下一次跨批次乱序兜底重投的 RocketMQ 延迟级别（最小为 1 即 1s）。
+     */
+    public int resolveOutOfOrderDelayLevel(int currentRedeliveryCount) {
+        if (archiveOutOfOrderDelayLevels == null || archiveOutOfOrderDelayLevels.isEmpty()) {
+            return 1;
+        }
+        int index = Math.max(0, Math.min(currentRedeliveryCount, archiveOutOfOrderDelayLevels.size() - 1));
+        Integer level = archiveOutOfOrderDelayLevels.get(index);
+        return level == null || level < 1 ? 1 : level;
+    }
 }

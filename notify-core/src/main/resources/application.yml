@@ -77,8 +77,8 @@ notify:
   mq:
     consumers-enabled: true
   log-bus:
-    # V5 异步日志总线落库开关（5.2 落库服务全部落地后置为 true；5.3 压测时可一键切换对照 V4 同步直写）
-    enabled: false
+    # V5 异步日志总线落库开关（5.2 落库服务全部落地，默认开启；5.3 压测时可一键置 false 对照 V4 同步直写）
+    enabled: true
     claim-lock-ttl-hours: 24
     send-timeout-ms: 3000
     # 5.3 乱序演练辅助：上报 20 通道已受理事件前的人为延迟（毫秒，0 表示关闭）
@@ -92,6 +92,9 @@ notify:
     archive-flush-retry-backoff-ms: 500
     archive-max-flush-retry-backoff-ms: 5000
     archive-shutdown-timeout-ms: 5000
+    # 5.2 跨批次乱序兜底重投参数（RocketMQ delayLevel: 1=1s, 2=5s, 3=10s）
+    archive-max-out-of-order-redeliveries: 3
+    archive-out-of-order-delay-levels: [1, 2, 3]
   status:
     accepted-timeout-seconds: 300
     max-auto-requeue-count: 3
