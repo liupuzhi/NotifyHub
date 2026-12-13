@@ -196,3 +196,58 @@ mysql -uroot -p807523 notify_hub -e \
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :--- |
 | 80% 报错切流 + 自愈 | 1092 | 20.08 | 18.9ms | 12ms | 21ms | 142ms | 463 / 19 | 629 / 0 | <1s 跳闸 `OPEN`（`failRate=70%`）；未恢复 `HALF_OPEN` 5 次探测失败 `492ms` 重回 `OPEN`；恢复后 `494ms` 5 探测成功回切 `CLOSED`；全周期 `1092/1092`（**100%**）落 `30` |
 | 3000ms 慢调用切流 + 自愈 | 1097 | 20.18 | 10.6ms | 8ms | 11ms | 143ms | 692 / 0 | 405 / 0 | 两轮 8 线程慢调用推至 `slowRate=80%` 跳闸 `OPEN`，`1.5s` 内经 `VENDOR_B` 排空积压 `103` 条；15s 冷却到期 `166ms` 5 探测自愈 `CLOSED`；全周期 `1097/1097`（**100%**）落 `30` |
+
+---
+
+## 五、V5 回调乱序与连续重放专项演练
+
+> 验证 V5 `MSG_LOG_TOPIC` 攒批落库 + 批次内合并 + 数据库单向状态机在「`30 已送达` 先于 `20 通道已受理` 到达」及「连续 5 次混合状态重放干扰」下的零状态回退与零脏写能力。
+
+### 复现命令
+
+```bash
+# 1. 启动 mock-vendor 与开启 20 上报 500ms 演练延迟的 notify-core（无需改动源码）
+java -jar mock-vendor/target/mock-vendor-0.0.1-SNAPSHOT.jar &
+java -jar notify-core/target/notify-core-0.0.1-SNAPSHOT.jar \
+  --notify.log-bus.enabled=true \
+  --notify.log-bus.vendor-accepted-event-delay-ms=500 \
+  --logging.level.com.notifyhub.core.service.LogArchiveService=DEBUG \
+  --logging.level.com.notifyhub.core.mq.consumer.LogArchiveConsumer=DEBUG &
+
+# 2. 将 VENDOR_A 设为零延迟零回调延迟，制造 30 回调抢跑 20 上报
+curl -s -X POST http://localhost:8081/mock/config -H 'Content-Type: application/json' \
+  -d '{"vendorCode":"VENDOR_A","delayMs":0,"failRate":0.0,"callbackDelayMs":0,"callbackFailRate":0.0}'
+
+# 3. 发送测试短信，等待 2s 后查单并核对日志中「批 1 落 30 → 批 2 丢弃迟到 20」
+curl -s -X POST http://localhost:8080/api/v1/messages/send -H 'Content-Type: application/json' \
+  -d '{"bizId":"v5_ooo_primary_001","templateCode":"SMS_LOGIN_OTP","receiver":"13800138000","params":{"code":"530001"}}'
+# 记录返回的 messageId 与查库/查单得到的 vendorMsgId（假设为 $MSG_ID、$VENDOR_MSG_ID）
+
+# 4a. 顺序跨批 5 次重放（夹杂 40 失败、20 受理、30 重复，每条间隔 600ms 打穿不同攒批窗口）
+curl -s -X POST http://localhost:8081/mock/callback/replay -H 'Content-Type: application/json' \
+  -d "{\"vendorCode\":\"VENDOR_A\",\"messageId\":\"$MSG_ID\",\"vendorMsgId\":\"$VENDOR_MSG_ID\",\"count\":5,\"statuses\":[40,20,30,40,20],\"failReason\":\"顺序重放40干扰\",\"intervalMs\":600,\"concurrent\":false}"
+
+# 4b. 并发 5 次伪造供应商字段重放（验证批内 5->1 聚合 + 终态零脏写）
+curl -s -X POST http://localhost:8081/mock/callback/replay -H 'Content-Type: application/json' \
+  -d "{\"vendorCode\":\"VENDOR_B\",\"messageId\":\"$MSG_ID\",\"vendorMsgId\":\"VB_SPOOF_999\",\"count\":5,\"statuses\":[40,20,40,30,20],\"failReason\":\"并发恶意干扰失败\",\"concurrent\":true}"
+
+# 4c. 仅传 vendorMsgId 顺序跨批 5 次重放（验证 WHERE vendor_msg_id = ? 分支终态保护）
+curl -s -X POST http://localhost:8081/mock/callback/replay -H 'Content-Type: application/json' \
+  -d "{\"vendorCode\":\"VENDOR_A\",\"vendorMsgId\":\"$VENDOR_MSG_ID\",\"count\":5,\"statuses\":[40,20,30,40,20],\"failReason\":\"仅vendorMsgId重放干扰\",\"intervalMs\":600,\"concurrent\":false}"
+
+# 5. 核对 MySQL 终态、update_time 未变动及 MSG_LOG_TOPIC 位点消费 Diff=0
+mysql -uroot -p807523 notify_hub -e \
+  "SELECT message_id, status, vendor_code, vendor_msg_id, fail_reason, error_code, update_time FROM msg_record WHERE message_id = '$MSG_ID';"
+podman exec rocketmq-broker sh mqadmin consumerProgress \
+  -n rocketmq-namesrv:9876 -g notify-core-log-archive-group
+```
+
+### 实测结果（2026-12-13）
+
+| 场景 | 样本 / 重放次数 | `LogArchiveService` 实测轨迹 | 核对结论 |
+| :--- | :---: | :--- | :--- |
+| 单条乱序（`30` 先于 `20`） | 1 条（3 事件） | 批 1 合并 `10+30`（`rawEvents=2, merged=1, costMs=21`）直接落 `30`；`500ms` 后批 2 收到 `20` 命中终态丢弃（`staleIgnored=1, redelivered=0`） | `status=30`，零回退 |
+| 20 并发乱序突发 | 20 条（60 事件） | 4 批归档 `28+16+12+4=60` 事件，全部 `20/20` 条迟到 `20` 均被拦截（`staleIgnored=20, redelivered=0`） | `20/20` 全落 `30`，零异常 |
+| 顺序跨批 5 次重放 | 5 次（`[40,20,30,40,20]`） | 5/5 HTTP 200，5 批均触发 `staleIgnored=1, redelivered=0` | `status=30`，`update_time` 零变动 |
+| 并发 5 次伪造字段重放 | 5 次（`VENDOR_B/VB_SPOOF_999`） | 同批 `rawEvents=5 → merged=1`，DB 条件更新 `0` 行丢弃（`staleIgnored=1`） | 原 `VENDOR_A/VA_...`/`fail_reason=NULL` 零脏写 |
+| 仅 `vendorMsgId` 5 次重放 | 5 次（`[40,20,30,40,20]`） | 5/5 经 `WHERE vendor_msg_id = ?` 拦截（`staleIgnored=5, redelivered=0`） | `MSG_LOG_TOPIC` 累计消费 `78/78`（`Diff=0`），零 `ERROR`/`[ALERT]` |

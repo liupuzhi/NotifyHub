@@ -331,11 +331,23 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
   - 若极少数情况出现 `30` 回执先于 `10` 入库事件跨批次到达（更新影响行数为 0），将该条推进事件短暂延迟重投 `MSG_LOG_TOPIC` 兜底，待 `10` 落库后完成闭环；后续延迟到达的 `20` 将被条件拦截丢弃。
 
 #### 5.3 乱序重放、写库吞吐与综合回归（必做）
-- [ ] **回调乱序与连续重放专项测试**：
+- [x] **回调乱序与连续重放专项测试**：
   1. 通过 `/mock/config` 将 `callbackDelayMs` 设为 `0ms`，同时在 `SmsChannelSender` 投递 `20 通道已受理` 事件前临时加 `500ms` 延迟，故意制造“`30 已送达` 先于 `20 通道已受理` 到达数据库”的乱序场景。
   2. 调用 `POST /mock/callback/replay` 对同一条已送达消息连续重放 `5` 次回调（夹杂状态 `40` 或 `20` 干扰），查库确认状态稳稳停留在 `30 已送达`，零状态回退与脏写。
 - [ ] **写库吞吐对比测试**：对比 V4 同步直写 MySQL 与 V5 MQ 攒批落库连续写入 `5 万` 条流水的落库总耗时、HikariCP 活跃连接占用及发送端吞吐量。
 - [ ] **全链路综合回归与成果沉淀**：混合高低优流量、中途注入 `VENDOR_A` 故障、触发群发任务撤回、敏感词拦截与修改模板热更新，跑完一轮 `5` 分钟综合压测；将全部对比数据填入第四节表格并整理写入项目 `README.md`。
+
+##### 5.3 乱序与重放专项实测结果（2026-12-13，12 核 / 14G，MySQL 8.0.44，RocketMQ 5.1.4）
+
+> 复现命令见 [jmeter/README.md](jmeter/README.md)（通过内置演练开关 `--notify.log-bus.vendor-accepted-event-delay-ms=500` 免改业务代码注入 `20` 上报延迟，配合 `VENDOR_A callbackDelayMs=0` 真实全链路实测；同步补充自动化全栈集成测试 `LogBusOutOfOrderAndReplayIntegrationTest`）。
+
+| 演练场景 | 测试配置与载荷 | 实际落库与日志观测 | MySQL `msg_record` 终态与守恒 |
+| :--- | :--- | :--- | :--- |
+| **单条乱序（`30` 先于 `20`）** | `VENDOR_A callbackDelayMs=0` + `vendor-accepted-event-delay-ms=500` | 批 1（`20:36:09.049`）批内合并 `10+30`（`rawEvents=2, merged=1, creates=1, costMs=21`）率先写入 `30`；`500ms` 后迟到 `20` 在批 2（`20:36:09.692`）触发条件更新 `0` 行并被精准丢弃（`transitionsApplied=0/1, staleIgnored=1, redelivered=0`） | `status=30`, `VENDOR_A`, `VA_...`, `fail_reason=NULL`, `error_code=NULL`（零回退） |
+| **20 条并发乱序突发** | 20 并发发送 `SMS_LOGIN_OTP`（`callbackDelayMs=0` + `20` 延迟 `500ms`） | `60` 条事件（`20×(10+30+20)`）经 4 个批次归档（`28+16+12+4=60`）：批 1 合并 20 条 `CREATE` + 首批 8 条 `30`，后续 3 批收敛剩余 12 条 `30` 并精准拦截全部 `20/20` 条迟到 `20`（`staleIgnored=8+8+4=20, redelivered=0`） | `20/20` 全部落 `status=30`（`VENDOR_A`），`missing_vmsgid=0`，`has_fail_reason=0` |
+| **顺序跨批 5 次重放** | `POST /mock/callback/replay` 顺序 `statuses=[40,20,30,40,20]`, `intervalMs=600` | 5/5 回调响应 HTTP 200；5 个独立批次均命中终态锁（`transitionsApplied=0/1, staleIgnored=1, redelivered=0` × 5） | `status=30`，`update_time` 保持 `20:36:09` 未变动（零脏写） |
+| **并发 5 次伪造字段重放** | `concurrent=true`, `statuses=[40,20,40,30,20]`, 伪造 `VENDOR_B / VB_SPOOF_999` + 失败文案 | 5 条并发重放在内存同批聚合为 1 条（`rawEvents=5, merged=1`），数据库层条件更新 `0` 行拦截（`staleIgnored=1, redelivered=0`） | `status=30`，原 `VENDOR_A` / `VA_...` / `fail_reason=NULL` / `update_time` 零覆盖 |
+| **仅 `vendorMsgId` 5 次跨批重放** | 省略 `messageId`，仅传 `vendorMsgId`，`statuses=[40,20,30,40,20]`, `intervalMs=600` | 5/5 经 `WHERE vendor_msg_id = ?` 条件更新未命中并查库判终态丢弃（`staleIgnored=5, redelivered=0`） | `status=30`，`update_time` 零变动；全周期 `MSG_LOG_TOPIC` 消费 `78/78`（`Diff=0`），双服务零 `ERROR`/`[ALERT]` |
 
 ---
 
