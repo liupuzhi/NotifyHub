@@ -18,7 +18,8 @@ spring:
       timeout: 3000ms
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://127.0.0.1:3306/notify_hub?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    # 开启 rewriteBatchedStatements=true，使 JDBC executeBatch() 重写为多值 INSERT / 多语句批提交（V5 攒批落库）
+    url: jdbc:mysql://127.0.0.1:3306/notify_hub?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
     username: root
     password: 807523
     hikari:
@@ -76,12 +77,21 @@ notify:
   mq:
     consumers-enabled: true
   log-bus:
-    # V5 异步日志总线落库开关（5.2 LogArchiveConsumer 落地后置为 true；5.3 压测时可一键切换对照 V4 同步直写）
+    # V5 异步日志总线落库开关（5.2 落库服务全部落地后置为 true；5.3 压测时可一键切换对照 V4 同步直写）
     enabled: false
     claim-lock-ttl-hours: 24
     send-timeout-ms: 3000
     # 5.3 乱序演练辅助：上报 20 通道已受理事件前的人为延迟（毫秒，0 表示关闭）
     vendor-accepted-event-delay-ms: 0
+    # 5.2 LogArchiveConsumer 批量拉取与本地攒批刷盘参数（攒满 100 条或等待超过 500ms 触发刷盘）
+    archive-consumer-group: notify-core-log-archive-group
+    archive-batch-size: 100
+    archive-flush-interval-ms: 500
+    archive-pull-batch-size: 32
+    archive-poll-timeout-ms: 100
+    archive-flush-retry-backoff-ms: 500
+    archive-max-flush-retry-backoff-ms: 5000
+    archive-shutdown-timeout-ms: 5000
   status:
     accepted-timeout-seconds: 300
     max-auto-requeue-count: 3

@@ -32,4 +32,28 @@ public class LogBusProperties {
      * 用于免改业务代码复现「30 已送达回调先于 20 通道已受理到达数据库」的乱序场景。
      */
     private long vendorAcceptedEventDelayMs = 0L;
+
+    /** 日志归档攒批消费者组（与业务发送消费组物理隔离） */
+    private String archiveConsumerGroup = "notify-core-log-archive-group";
+
+    /** 本地缓冲攒满多少条有效流水事件触发一次刷盘 */
+    private int archiveBatchSize = 100;
+
+    /** 首条事件进入本地缓冲后最长等待多久触发一次刷盘（毫秒） */
+    private long archiveFlushIntervalMs = 500L;
+
+    /** RocketMQ LitePullConsumer 单次向 Broker 批量拉取消息条数上限 */
+    private int archivePullBatchSize = 32;
+
+    /** 单次 poll 阻塞切片超时时间（毫秒），兼顾空闲停机响应与 500ms 刷盘窗口对齐 */
+    private long archivePollTimeoutMs = 100L;
+
+    /** 刷盘落库异常时的基础退避重试间隔（毫秒），期间不提交消费位点 */
+    private long archiveFlushRetryBackoffMs = 500L;
+
+    /** 连续刷盘失败时的最大指数退避上限（毫秒） */
+    private long archiveMaxFlushRetryBackoffMs = 5000L;
+
+    /** 优雅停机时等待排空本地缓冲并提交消费位点的最大时长（毫秒） */
+    private long archiveShutdownTimeoutMs = 5000L;
 }

@@ -323,8 +323,8 @@ podman exec rocketmq-broker sh mqadmin clusterList -n rocketmq-namesrv:9876
   - **改造后作用**：回调接口收到第三方回执后不再直连 MySQL，只校验并投递 `MsgLogEvent`（`30`/`40`）到 `MSG_LOG_TOPIC` 后立即回复 HTTP 200，实现高并发回调极速应答与削峰。
 
 #### 5.2 核心批处理与防乱序状态机实现
-- [ ] 在 `notify-core` 的 `application.yml` 数据库 URL 增加 `rewriteBatchedStatements=true` 开启 MySQL 真批处理。
-- [ ] 编写 `LogArchiveConsumer` 消费 `MSG_LOG_TOPIC`：采用批量拉取/本地缓冲攒批机制（攒满 `100` 条或等待超过 `500ms` 触发一次刷盘）。
+- [x] 在 `notify-core` 的 `application.yml` 数据库 URL 增加 `rewriteBatchedStatements=true` 开启 MySQL 真批处理。
+- [x] 编写 `LogArchiveConsumer` 消费 `MSG_LOG_TOPIC`：采用批量拉取/本地缓冲攒批机制（攒满 `100` 条或等待超过 `500ms` 触发一次刷盘）。
 - [ ] 在落库服务实现**批次内合并 + 单向状态机防乱序**：
   - 同一批次内按 `message_id` 先行聚合多个状态事件，保留最高合法状态及全部非空基础字段（`30/40` 终态优先，且两终态互不覆盖）。
   - 初始新流水执行批量 `INSERT ... ON DUPLICATE KEY UPDATE`；状态推进事件（`20/30/40`）执行 JDBC 批处理条件更新：`WHERE message_id = ? AND status NOT IN (30, 40) AND status < #{newStatus}`。
