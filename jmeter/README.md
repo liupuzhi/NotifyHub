@@ -1,12 +1,13 @@
 # NotifyHub 压测指南（JMeter）
 
-本目录存放 V1 / V2 / V4 压测脚本与复现说明，全部参数通过 `-J` 传入，无需修改 `.jmx`。
+本目录存放 V1 / V2 / V4 / V5 压测脚本与复现说明，全部参数通过 `-J` 传入，无需修改 `.jmx`。
 
 | 脚本 | 用途 | 常用 `-J` 参数（默认值） |
 | :--- | :--- | :--- |
-| `v1_baseline.jmx` | 通用发送压测（慢通道 / 故障雪崩 / 并发重放 / 连接池扫描） | `threads(200)`、`ramp(5)`、`duration(45)`、`scenario(slow)`、`bizId(v1_replay_fixed)`、`assertMode(success\|replay)`、`continueForever(true)`、`loops` |
+| `v1_baseline.jmx` | 通用发送压测（慢通道 / 故障雪崩 / 并发重放 / 连接池扫描 / V4 vs V5 5 万条对比） | `threads(200)`、`ramp(5)`、`duration(45)`、`scenario(slow)`、`bizId(v1_replay_fixed)`、`assertMode(success\|replay)`、`continueForever(true)`、`loops` |
 | `backlog_injector.jmx` | 低优队列积压注入（固定发送 `SMS_MARKETING_LOW`） | `threads(50)`、`ramp(0)`、`duration(30)` |
 | `v4_failover.jmx` | V4 恒定 QPS 故障切流与自愈演练（含 `ConstantThroughputTimer`） | `threads(10)`、`ramp(1)`、`duration(55)`、`throughputPerMin(1200)`、`scenario(v4fault)` |
+| `v5_comprehensive.jmx` | V5 5 分钟全链路综合回归（高优/低优/邮件/风控拦截 4 并发线程组） | `duration(300)`、`runId(v5reg)`、`highTpm(1200)`、`lowTpm(2400)`、`emailTpm(600)`、`guardTpm(300)` |
 
 - `scenario=fixed` 时所有线程复用同一 `bizId`（用于并发重放）；`assertMode=replay` 额外放行业务码 `4005`。
 - 原始明细 `jmeter/*.jtl` 与 HTML 报告 `jmeter/report_*/` 已加入 `.gitignore`，仅作本地基线证据留存。
@@ -251,3 +252,84 @@ podman exec rocketmq-broker sh mqadmin consumerProgress \
 | 顺序跨批 5 次重放 | 5 次（`[40,20,30,40,20]`） | 5/5 HTTP 200，5 批均触发 `staleIgnored=1, redelivered=0` | `status=30`，`update_time` 零变动 |
 | 并发 5 次伪造字段重放 | 5 次（`VENDOR_B/VB_SPOOF_999`） | 同批 `rawEvents=5 → merged=1`，DB 条件更新 `0` 行丢弃（`staleIgnored=1`） | 原 `VENDOR_A/VA_...`/`fail_reason=NULL` 零脏写 |
 | 仅 `vendorMsgId` 5 次重放 | 5 次（`[40,20,30,40,20]`） | 5/5 经 `WHERE vendor_msg_id = ?` 拦截（`staleIgnored=5, redelivered=0`） | `MSG_LOG_TOPIC` 累计消费 `78/78`（`Diff=0`），零 `ERROR`/`[ALERT]` |
+
+---
+
+## 六、V4 同步直写 vs V5 MQ 攒批（5 万条写库吞吐对比）
+
+### 复现命令
+
+```bash
+# 1. 启动 mock-vendor（关闭供应商侧幂等写库避免与 notify_hub 争抢同机 MySQL，零延迟模拟）
+java -Xms256m -Xmx512m -jar mock-vendor/target/mock-vendor-0.0.1-SNAPSHOT.jar \
+  --mock.idempotency.enabled=false \
+  --mock.vendor-a.delay-ms=0 --mock.vendor-a.fail-rate=0.0 \
+  --mock.vendor-a.callback-delay-ms=0 --mock.vendor-a.callback-fail-rate=0.0 &
+
+# 2. 分别以 V4（--notify.log-bus.enabled=false）与 V5（--notify.log-bus.enabled=true）启动 notify-core
+#    开启 HikariCP MBean 以便 JMX 实时采集 ActiveConnections / ThreadsAwaitingConnection
+java -Xms512m -Xmx1024m \
+  -Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=19090 \
+  -Dcom.sun.management.jmxremote.local.only=true \
+  -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false \
+  -jar notify-core/target/notify-core-0.0.1-SNAPSHOT.jar \
+  --notify.log-bus.enabled=true \
+  --spring.datasource.hikari.register-mbeans=true &
+
+# 3. 清理表/Redis/MQ 并发送 100 条预热后，执行精确 50,000 条发送（200 并发 x 250 轮）
+jmeter -n -t jmeter/v1_baseline.jmx \
+  -Jthreads=200 -Jramp=0 -JcontinueForever=false -Jloops=250 -Jduration=300 \
+  -Jscenario=v5_50k -JassertMode=success \
+  -l jmeter/results_v5_50k.jtl -e -o jmeter/report_v5_50k
+
+# 4. 压测前后对比 MySQL SHOW GLOBAL STATUS 的 Com_insert / Com_update / Com_select / Com_commit 增量，
+#    并轮询 msg_record 记录 COUNT(*)=50000 与 status=30 达 50000 的耗时
+```
+
+### 实测结果（2026-12-13，12 核 / 14G，MySQL 8.0.44，RocketMQ 5.1.4，HikariCP 池上限 30）
+
+| 指标 | V4 同步直写（`log-bus=false`） | V5 MQ 攒批落库（`log-bus=true`） | 优化幅度 |
+| :--- | :---: | :---: | :--- |
+| 发送端 QPS / 平均 / P99 | `1784.95` / `106.6ms` / `204ms` | **`2625.22` / `71.8ms` / `166ms`** | QPS **`+47.1%`**，均值 **`-32.7%`** |
+| 5 万条全量建单耗时 | `30.29s` | **`20.99s`** | **`-30.7%`** |
+| 5 万条终态收敛总耗时 | `94.94s`（15,561 条超 60s 过期） | **`47.07s`**（**50,000/50,000 全送达 `30`**） | **`-50.4%`（2.02x）**，零过期 |
+| HikariCP 活跃连接峰值 / 均值 | **`30/30`**（发 `24.58` / 全 `16.52`） | **`1/30`**（发 `0.71` / 全 `0.80`） | 峰值 **`-96.7%`** |
+| HikariCP 等待连接线程峰值 | **`178`**（125/154 采样堵塞） | **`0`** | 零连接争抢 |
+| MySQL `Com_insert` / `Com_commit` | `50,000` / `50,000` | **`582` / `1,500`** | **`-98.8%`** / **`-97.0%`** |
+| MySQL `Com_select` / `Questions` | `204,101` / `523,381` | **`7,108` / `94,072`** | **`-96.5%`** / **`-82.0%`** |
+| MySQL `Threads_running` 峰值 | `32` | **`3`** | **`-90.6%`** |
+
+---
+
+## 七、V5 五分钟全链路综合回归压测
+
+### 复现命令
+
+```bash
+# 1. 启动 mock-vendor（双供应商 delayMs=20, callbackDelayMs=30, 开启幂等）与 notify-core（V5 默认开启）
+# 2. 预置模板 SMS_MARKETING_LOW / EMAIL_NOTICE_LOW / SMS_BATCH_PROMO，拉黑 13900009999（SMS）
+# 3. 启动 300s 混合压测（高优 20 QPS + 低优 40 QPS + 邮件 10 QPS + 风控拦截 5 QPS = 75 QPS）
+jmeter -n -t jmeter/v5_comprehensive.jmx \
+  -Jduration=300 -JrunId=v5reg \
+  -JhighTpm=1200 -JlowTpm=2400 -JemailTpm=600 -JguardTpm=300 \
+  -l jmeter/results_v5_comprehensive_5m.jtl -e -o jmeter/report_v5_comprehensive_5m
+
+# 4. 压测期间按时间轴动态注入演练事件：
+#    - T=75s：POST /mock/config 注入 VENDOR_A failRate=0.80（观测 <1s 熔断切流 VENDOR_B）
+#    - T=110s：POST /mock/config 恢复 VENDOR_A failRate=0.0（观测 HALF_OPEN -> CLOSED 自愈）
+#    - T=150s：POST /api/v1/tasks/batch-send 上传 20,000 行人群包 CSV；T=155s 调用 /cancel 秒级撤回
+#    - T=210s：PUT /api/v1/templates/SMS_LOGIN_OTP 修改文案（观测广播刷新 Caffeine 毫秒级切换）
+#    - T=250s：POST /mock/callback/replay 并发 5 次伪造回执重放（验证终态 30 零回退与零脏写）
+```
+
+### 实测结果（2026-12-13，持续 300s）
+
+| 线程组 / 演练维度 | 样本 / 规模 | QPS / 耗时 | 实测结论 |
+| :--- | :---: | :---: | :--- |
+| 高优短信 (`SMS_LOGIN_OTP`) | `5,996` (+2 探针) | `20.03 QPS` / 均值 `2.25ms` / `P99 10ms` | `0%` 报错；`VENDOR_A 5,089 + VENDOR_B 909 = 5,998` 全部落 `30`；`T=210s` 文案热切换（`4,156 → 1,842`） |
+| 低优短信 (`SMS_MARKETING_LOW`) | `11,985` | `40.03 QPS` / 均值 `2.24ms` / `P99 9.1ms` | `0%` 报错；`VENDOR_A 10,171 + VENDOR_B 1,814 = 11,985` 全部落 `30` |
+| 邮件渠道 (`EMAIL_NOTICE_LOW`) | `2,998` | `10.02 QPS` / 均值 `2.26ms` / `P99 15ms` | `0%` 报错；`2,998/2,998` 全部落 `30` |
+| 风控拦截 (`4007`/`4010`/`4006`) | `1,501` | `5.01 QPS` / 均值 `1.52ms` / `P99 6ms` | 100% 精准返回预期拦截码，`msg_record` 落库 `0` 行；高优黑名单放行正常送达 |
+| 主通道熔断与自愈 | `T=75s~121s` | 跳闸 `<1s`，半开自愈 `69ms` | 故障期间 `2,723` 条无感切流 `VENDOR_B`，全周期常规短信送达率 **100.00%** |
+| 2 万人群包流式分片与撤回 | `20,000` 行 / `40` 批 | 切分 `280ms`，撤回 `17ms`（广播 `5ms`） | `627` 送达 `30` + `19,373` 撤回拦截 `40` 精确守恒（止损 `96.87%`） |
+| 资源占用与位点守恒 | `300s` 全周期 | HikariCP 活跃峰值 **`1/30`**（均值 `0.03`） | 归档 `81,228` 事件 / `817` 批零失败；4 个消费组 `Diff=0`；`0 ERROR / 0 [ALERT]` |
