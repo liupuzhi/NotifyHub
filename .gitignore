@@ -35,7 +35,7 @@ jmeter/*.jtl
 jmeter/report_*/
 
 # Private analysis docs (local only, not for version control)
-docs/private/
+docs
 
 # Local agent session data
 .commandcode/
