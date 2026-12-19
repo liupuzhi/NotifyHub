@@ -2,6 +2,9 @@ package com.notifyhub.core.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.notifyhub.core.admin.dto.DashboardTrendPoint;
+import com.notifyhub.core.admin.dto.MsgRecordSummaryRow;
+import com.notifyhub.core.admin.dto.TaskConvergenceRow;
 import com.notifyhub.core.model.entity.MsgRecord;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -320,4 +323,74 @@ public interface MsgRecordMapper extends BaseMapper<MsgRecord> {
     int claimForRequeue(@Param("id") Long id,
                         @Param("expectedStatus") int expectedStatus,
                         @Param("expectedRequeueCount") int expectedRequeueCount);
+
+    /**
+     * 管理端监控概览：按 create_time 时间窗聚合核心指标（走 idx_create_time 索引范围扫描）。
+     */
+    @Select("""
+            SELECT
+                COUNT(*) AS totalCount,
+                COALESCE(SUM(CASE WHEN channel_type = 'EMAIL' OR vendor_code = 'EMAIL_MOCK' THEN 0 ELSE 1 END), 0) AS smsCount,
+                COALESCE(SUM(CASE WHEN channel_type = 'EMAIL' OR vendor_code = 'EMAIL_MOCK' THEN 1 ELSE 0 END), 0) AS emailCount,
+                COALESCE(SUM(CASE WHEN status = 30 THEN 1 ELSE 0 END), 0) AS deliveredCount,
+                COALESCE(SUM(CASE WHEN status = 40 THEN 1 ELSE 0 END), 0) AS failedCount,
+                COALESCE(SUM(CASE WHEN status = 40 AND fail_reason = '群发任务已撤回' THEN 1 ELSE 0 END), 0) AS cancelledFailedCount,
+                COALESCE(SUM(CASE WHEN status = 45 THEN 1 ELSE 0 END), 0) AS unknownCount,
+                COALESCE(SUM(CASE WHEN status = 10 THEN 1 ELSE 0 END), 0) AS acceptedCount,
+                COALESCE(SUM(CASE WHEN status = 15 THEN 1 ELSE 0 END), 0) AS sendingCount,
+                COALESCE(SUM(CASE WHEN status = 20 THEN 1 ELSE 0 END), 0) AS vendorAcceptedCount,
+                COALESCE(SUM(CASE WHEN vendor_code = 'VENDOR_A' THEN 1 ELSE 0 END), 0) AS vendorACount,
+                COALESCE(SUM(CASE WHEN vendor_code = 'VENDOR_B' THEN 1 ELSE 0 END), 0) AS vendorBCount,
+                COALESCE(SUM(CASE WHEN vendor_code = 'EMAIL_MOCK' THEN 1 ELSE 0 END), 0) AS emailMockCount
+            FROM msg_record
+            WHERE create_time >= #{windowStart}
+            """)
+    MsgRecordSummaryRow selectSummaryStats(@Param("windowStart") LocalDateTime windowStart);
+
+    /**
+     * 管理端监控概览：按时间桶聚合发送与送达趋势（1h 按 5 分钟、24h 按小时、7d 按天）。
+     */
+    @Select("""
+            <script>
+            SELECT
+                <choose>
+                    <when test="range == '1h'">
+                        CONCAT(DATE_FORMAT(create_time, '%H:'), LPAD(FLOOR(MINUTE(create_time) / 5) * 5, 2, '0'))
+                    </when>
+                    <when test="range == '7d'">
+                        DATE_FORMAT(create_time, '%Y-%m-%d')
+                    </when>
+                    <otherwise>
+                        DATE_FORMAT(create_time, '%m-%d %H:00')
+                    </otherwise>
+                </choose> AS bucket,
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN status = 30 THEN 1 ELSE 0 END), 0) AS delivered,
+                COALESCE(SUM(CASE WHEN status = 40 THEN 1 ELSE 0 END), 0) AS failed,
+                COALESCE(SUM(CASE WHEN status = 45 THEN 1 ELSE 0 END), 0) AS unknown,
+                COALESCE(SUM(CASE WHEN status IN (10, 15, 20) THEN 1 ELSE 0 END), 0) AS inFlight
+            FROM msg_record
+            WHERE create_time >= #{windowStart}
+            GROUP BY bucket
+            ORDER BY bucket ASC
+            </script>
+            """)
+    List<DashboardTrendPoint> selectTrendBuckets(@Param("windowStart") LocalDateTime windowStart,
+                                                 @Param("range") String range);
+
+    /**
+     * 群发任务阶段二收敛统计：利用 uk_biz_id 前缀范围扫描聚合下游投递状态。
+     */
+    @Select("""
+            SELECT
+                COUNT(*) AS totalTracked,
+                COALESCE(SUM(CASE WHEN status = 30 THEN 1 ELSE 0 END), 0) AS deliveredCount,
+                COALESCE(SUM(CASE WHEN status = 40 AND fail_reason = '群发任务已撤回' THEN 1 ELSE 0 END), 0) AS cancelledFailedCount,
+                COALESCE(SUM(CASE WHEN status = 40 AND (fail_reason IS NULL OR fail_reason <> '群发任务已撤回') THEN 1 ELSE 0 END), 0) AS otherFailedCount,
+                COALESCE(SUM(CASE WHEN status IN (10, 15, 20, 45) THEN 1 ELSE 0 END), 0) AS inFlightCount,
+                COALESCE(SUM(CASE WHEN status = 45 THEN 1 ELSE 0 END), 0) AS unknownCount
+            FROM msg_record
+            WHERE biz_id LIKE CONCAT(#{escapedPrefix}, '%') ESCAPE '!'
+            """)
+    TaskConvergenceRow selectTaskConvergenceStats(@Param("escapedPrefix") String escapedPrefix);
 }

@@ -7,12 +7,15 @@ import com.notifyhub.core.batch.BatchTaskStatus;
 import com.notifyhub.core.batch.TaskCancelChecker;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
+import com.notifyhub.core.common.FailReasonHelper;
 import com.notifyhub.core.common.ReceiverFormatValidator;
 import com.notifyhub.core.config.BatchTaskExecutorConfig;
 import com.notifyhub.core.config.BatchTaskProperties;
 import com.notifyhub.core.config.StatusReaperProperties;
+import com.notifyhub.core.mapper.MsgBatchTaskMapper;
 import com.notifyhub.core.model.dto.BatchTaskCancelResp;
 import com.notifyhub.core.model.dto.BatchTaskSubmitResp;
+import com.notifyhub.core.model.entity.MsgBatchTask;
 import com.notifyhub.core.model.entity.MsgTemplate;
 import com.notifyhub.core.mq.BatchDispatchItem;
 import com.notifyhub.core.mq.BatchDispatchMessage;
@@ -79,6 +82,7 @@ public class BatchTaskService {
     private final BatchTaskProperties properties;
     private final StatusReaperProperties statusProperties;
     private final ThreadPoolTaskExecutor batchTaskExecutor;
+    private final MsgBatchTaskMapper msgBatchTaskMapper;
 
     public BatchTaskService(
             TemplateCacheService templateCacheService,
@@ -92,7 +96,23 @@ public class BatchTaskService {
             @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
         this(templateCacheService, sensitiveWordFilter, smsBillingCalculator, blacklistChecker,
                 taskCancelChecker, batchTaskStateStore, rocketMQTemplate, properties,
-                new StatusReaperProperties(), batchTaskExecutor);
+                new StatusReaperProperties(), batchTaskExecutor, null);
+    }
+
+    public BatchTaskService(
+            TemplateCacheService templateCacheService,
+            SensitiveWordFilter sensitiveWordFilter,
+            SmsBillingCalculator smsBillingCalculator,
+            BlacklistChecker blacklistChecker,
+            TaskCancelChecker taskCancelChecker,
+            BatchTaskStateStore batchTaskStateStore,
+            RocketMQTemplate rocketMQTemplate,
+            BatchTaskProperties properties,
+            StatusReaperProperties statusProperties,
+            @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
+        this(templateCacheService, sensitiveWordFilter, smsBillingCalculator, blacklistChecker,
+                taskCancelChecker, batchTaskStateStore, rocketMQTemplate, properties,
+                statusProperties, batchTaskExecutor, null);
     }
 
     @Autowired
@@ -106,7 +126,8 @@ public class BatchTaskService {
             RocketMQTemplate rocketMQTemplate,
             BatchTaskProperties properties,
             StatusReaperProperties statusProperties,
-            @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor) {
+            @Qualifier(BatchTaskExecutorConfig.BATCH_TASK_EXECUTOR) ThreadPoolTaskExecutor batchTaskExecutor,
+            MsgBatchTaskMapper msgBatchTaskMapper) {
         this.templateCacheService = templateCacheService;
         this.sensitiveWordFilter = sensitiveWordFilter;
         this.smsBillingCalculator = smsBillingCalculator;
@@ -117,6 +138,7 @@ public class BatchTaskService {
         this.properties = properties;
         this.statusProperties = statusProperties;
         this.batchTaskExecutor = batchTaskExecutor;
+        this.msgBatchTaskMapper = msgBatchTaskMapper;
     }
 
     /**
@@ -154,6 +176,8 @@ public class BatchTaskService {
             throw new BizException(ErrorCode.SYSTEM_ERROR, "初始化群发任务状态失败");
         }
 
+        safeInsertTaskMetadata(taskId, normalizedTemplateCode, file.getOriginalFilename());
+
         try {
             batchTaskExecutor.execute(() -> processStagedFile(taskId, template, stagedFile));
         } catch (RejectedExecutionException ex) {
@@ -184,7 +208,8 @@ public class BatchTaskService {
         }
 
         boolean taskExists = batchTaskStateStore.exists(normalizedTaskId)
-                || taskCancelChecker.hasCancelFlag(normalizedTaskId);
+                || taskCancelChecker.hasCancelFlag(normalizedTaskId)
+                || existsInDb(normalizedTaskId);
         if (!taskExists) {
             throw new BizException(ErrorCode.TASK_NOT_FOUND);
         }
@@ -199,7 +224,9 @@ public class BatchTaskService {
 
         safeMarkCancelledStatus(normalizedTaskId);
 
-        String cancelledAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        LocalDateTime cancelledTime = LocalDateTime.now();
+        safePersistCancelled(normalizedTaskId, cancelledTime);
+        String cancelledAt = cancelledTime.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         TaskCancelEvent event = TaskCancelEvent.builder()
                 .taskId(normalizedTaskId)
                 .cancelledAt(cancelledAt)
@@ -330,12 +357,14 @@ public class BatchTaskService {
 
             if (cancelled) {
                 batchTaskStateStore.markCancelled(taskId, stats);
+                safePersistTaskSnapshot(taskId, BatchTaskStatus.CANCELLED.name(), stats, null);
                 log.info("群发任务检测到撤回标记，已中止读取与投递: taskId={}, totalLines={}, valid={}, "
                                 + "invalid={}, blacklisted={}, dispatchedBatches={}, dispatchedItems={}",
                         taskId, stats.getTotalLines(), stats.getValidCount(), stats.getInvalidCount(),
                         stats.getBlacklistedCount(), stats.getDispatchedBatches(), stats.getDispatchedItems());
             } else {
                 batchTaskStateStore.markCompleted(taskId, stats);
+                safePersistTaskSnapshot(taskId, BatchTaskStatus.COMPLETED.name(), stats, null);
                 log.info("群发任务流式分片投递完成: taskId={}, totalLines={}, valid={}, invalid={}, "
                                 + "blacklisted={}, dispatchedBatches={}, dispatchedItems={}",
                         taskId, stats.getTotalLines(), stats.getValidCount(), stats.getInvalidCount(),
@@ -493,6 +522,74 @@ public class BatchTaskService {
             batchTaskStateStore.markFailed(taskId, stats, reason);
         } catch (RuntimeException ex) {
             log.error("回写群发任务失败状态异常: taskId={}", taskId, ex);
+        }
+        safePersistTaskSnapshot(taskId, BatchTaskStatus.FAILED.name(), stats,
+                FailReasonHelper.truncate(reason, FailReasonHelper.MAX_FAIL_REASON_LENGTH));
+    }
+
+    private boolean existsInDb(String taskId) {
+        if (msgBatchTaskMapper == null) {
+            return false;
+        }
+        try {
+            return msgBatchTaskMapper.selectByTaskId(taskId) != null;
+        } catch (RuntimeException ex) {
+            log.warn("查询群发任务 DB 元数据失败: taskId={}, error={}", taskId, ex.getMessage());
+            return false;
+        }
+    }
+
+    private void safeInsertTaskMetadata(String taskId, String templateCode, String fileName) {
+        if (msgBatchTaskMapper == null) {
+            return;
+        }
+        try {
+            String safeFileName = FailReasonHelper.truncate(fileName, 255);
+            msgBatchTaskMapper.insert(MsgBatchTask.builder()
+                    .taskId(taskId)
+                    .templateCode(templateCode)
+                    .fileName(safeFileName)
+                    .status(BatchTaskStatus.RUNNING.name())
+                    .totalLines(0L)
+                    .validCount(0L)
+                    .invalidCount(0L)
+                    .blacklistedCount(0L)
+                    .dispatchedBatches(0)
+                    .dispatchedItems(0L)
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("写入群发任务 DB 元数据失败（不影响主投递流程）: taskId={}, error={}", taskId, ex.getMessage());
+        }
+    }
+
+    private void safePersistTaskSnapshot(String taskId, String status, BatchTaskStats stats, String failReason) {
+        if (msgBatchTaskMapper == null) {
+            return;
+        }
+        try {
+            msgBatchTaskMapper.updateTaskSnapshot(
+                    taskId,
+                    status,
+                    stats.getTotalLines(),
+                    stats.getValidCount(),
+                    stats.getInvalidCount(),
+                    stats.getBlacklistedCount(),
+                    (int) stats.getDispatchedBatches(),
+                    stats.getDispatchedItems(),
+                    failReason);
+        } catch (RuntimeException ex) {
+            log.warn("回写群发任务 DB 终态快照失败: taskId={}, status={}, error={}", taskId, status, ex.getMessage());
+        }
+    }
+
+    private void safePersistCancelled(String taskId, LocalDateTime cancelledAt) {
+        if (msgBatchTaskMapper == null) {
+            return;
+        }
+        try {
+            msgBatchTaskMapper.markCancelled(taskId, cancelledAt);
+        } catch (RuntimeException ex) {
+            log.warn("回写群发任务 DB 撤回时间失败: taskId={}, error={}", taskId, ex.getMessage());
         }
     }
 

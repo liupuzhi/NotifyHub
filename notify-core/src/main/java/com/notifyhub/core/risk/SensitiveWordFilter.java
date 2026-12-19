@@ -10,8 +10,13 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 基于前缀树（Trie）构建的 DFA 敏感词过滤器。
@@ -25,6 +30,7 @@ public class SensitiveWordFilter {
 
     private final Resource wordsResource;
     private final TrieNode root = new TrieNode();
+    private final Set<String> loadedWords = new LinkedHashSet<>();
 
     public SensitiveWordFilter(@Value("${notify.sensitive.words-location:classpath:sensitive-words.txt}") Resource wordsResource) {
         this.wordsResource = wordsResource;
@@ -49,6 +55,7 @@ public class SensitiveWordFilter {
                     continue;
                 }
                 insert(word);
+                loadedWords.add(word);
                 loaded++;
             }
         } catch (IOException ex) {
@@ -85,6 +92,48 @@ public class SensitiveWordFilter {
      */
     public boolean contains(String text) {
         return firstHit(text) != null;
+    }
+
+    /**
+     * 返回只读敏感词词库列表（按加载顺序）。
+     */
+    public List<String> getWords() {
+        return Collections.unmodifiableList(new ArrayList<>(loadedWords));
+    }
+
+    /**
+     * 扫描正文并返回所有命中的敏感词及起止下标（用于管理台风控试测高亮）。
+     */
+    public List<WordHit> findHits(String text) {
+        if (text == null || text.isEmpty()) {
+            return List.of();
+        }
+        List<WordHit> hits = new ArrayList<>();
+        char[] chars = text.toCharArray();
+        int i = 0;
+        while (i < chars.length) {
+            TrieNode node = root;
+            int matchedEnd = -1;
+            for (int end = i; end < chars.length; end++) {
+                node = node.children.get(chars[end]);
+                if (node == null) {
+                    break;
+                }
+                if (node.endOfWord) {
+                    matchedEnd = end;
+                }
+            }
+            if (matchedEnd >= i) {
+                hits.add(new WordHit(new String(chars, i, matchedEnd - i + 1), i, matchedEnd + 1));
+                i = matchedEnd + 1;
+            } else {
+                i++;
+            }
+        }
+        return hits;
+    }
+
+    public record WordHit(String word, int start, int end) {
     }
 
     private void insert(String word) {

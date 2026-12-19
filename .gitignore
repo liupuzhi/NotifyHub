@@ -39,3 +39,8 @@ docs
 
 # Local agent session data
 .commandcode/
+
+# Frontend console (notify-console)
+notify-console/node_modules/
+notify-console/dist/
+notify-console/.env.local

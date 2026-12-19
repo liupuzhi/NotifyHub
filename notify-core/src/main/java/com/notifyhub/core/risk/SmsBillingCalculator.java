@@ -47,4 +47,12 @@ public class SmsBillingCalculator {
     public int getMaxSegments() {
         return maxSegments;
     }
+
+    public int getSingleSegmentMaxLength() {
+        return SINGLE_SEGMENT_MAX_LENGTH;
+    }
+
+    public int getMultiSegmentUnitLength() {
+        return MULTI_SEGMENT_UNIT_LENGTH;
+    }
 }

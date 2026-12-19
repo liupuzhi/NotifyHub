@@ -5,6 +5,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
+
 /**
  * 单个 Resilience4j 熔断器的实时状态与滑动窗口统计面板。
  */
@@ -67,4 +69,13 @@ public class CircuitBreakerStatusResp {
 
     /** HALF_OPEN 状态下允许放行的探测请求数 */
     private int permittedNumberOfCallsInHalfOpenState;
+
+    /** OPEN 熔断冷却时长（毫秒），用于前端倒计时展示 */
+    private long waitDurationInOpenStateMs;
+
+    /** 最近一次进入 OPEN 状态的时间戳（epoch ms），非 OPEN 时为 null */
+    private Long openedAtEpochMs;
+
+    /** 滑动窗口最近调用结果序列（SUCCESS / SLOW_SUCCESS / FAILURE / SLOW_FAILURE），供 20 格点阵直出 */
+    private List<String> recentCallOutcomes;
 }

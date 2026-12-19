@@ -3,7 +3,11 @@ package com.notifyhub.core.service;
 import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -16,6 +20,24 @@ public final class TemplateRenderer {
     public static final int MAX_RENDERED_LENGTH = 1024;
 
     private TemplateRenderer() {
+    }
+
+    /**
+     * 按出现顺序提取模板中去重后的 ${key} 占位符名称列表（忽略空白占位符）。
+     */
+    public static List<String> extractPlaceholders(String templateContent) {
+        if (templateContent == null || templateContent.isEmpty()) {
+            return List.of();
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        Matcher matcher = PLACEHOLDER_PATTERN.matcher(templateContent);
+        while (matcher.find()) {
+            String key = matcher.group(1);
+            if (key != null && !key.isBlank()) {
+                keys.add(key.trim());
+            }
+        }
+        return new ArrayList<>(keys);
     }
 
     /**

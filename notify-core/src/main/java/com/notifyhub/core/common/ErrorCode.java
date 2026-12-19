@@ -24,6 +24,8 @@ public enum ErrorCode {
     TASK_NOT_FOUND(4011, "群发任务不存在"),
     /** 消息超过有效发送时间（如验证码过期），已直接作废不再补发 */
     MESSAGE_EXPIRED(4012, "消息超过有效发送时间，已自动作废"),
+    UNAUTHORIZED(401, "未登录或登录凭证已失效"),
+    FORBIDDEN(403, "功能未启用或无权访问"),
     SYSTEM_ERROR(5000, "系统内部异常"),
     /** 供应商明确拒绝（HTTP 4xx/5xx），请求未进入业务层，重试安全 */
     VENDOR_REJECTED(5001, "外部通道拒绝受理"),

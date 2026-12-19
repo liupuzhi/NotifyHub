@@ -44,8 +44,35 @@ CREATE TABLE `msg_record` (
                               KEY `idx_vendor_msg_id` (`vendor_msg_id`),
                               KEY `idx_status_update_time` (`status`, `update_time`),
                               KEY `idx_status_next_query` (`status`, `next_query_time`),
-                              KEY `idx_status_next_retry` (`status`, `next_retry_time`)
+                              KEY `idx_status_next_retry` (`status`, `next_retry_time`),
+                              -- 管理端查询索引（ADR-0004）
+                              KEY `idx_create_time` (`create_time`),
+                              KEY `idx_receiver_create_time` (`receiver`, `create_time`),
+                              KEY `idx_template_create_time` (`template_code`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息发送流水明细表';
+
+-- 2.1 群发任务持久化元数据表（ADR-0003）
+CREATE TABLE `msg_batch_task` (
+                                  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+                                  `task_id` VARCHAR(64) NOT NULL COMMENT '群发任务唯一ID',
+                                  `template_code` VARCHAR(64) NOT NULL COMMENT '关联SMS模板编码',
+                                  `file_name` VARCHAR(255) DEFAULT NULL COMMENT '上传原始文件名',
+                                  `status` VARCHAR(16) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING / COMPLETED / CANCELLED / FAILED',
+                                  `total_lines` BIGINT NOT NULL DEFAULT 0 COMMENT '总数据行数',
+                                  `valid_count` BIGINT NOT NULL DEFAULT 0 COMMENT '通过校验且未命黑名单的有效行数',
+                                  `invalid_count` BIGINT NOT NULL DEFAULT 0 COMMENT '格式/占位符/敏感词/计费非法行数',
+                                  `blacklisted_count` BIGINT NOT NULL DEFAULT 0 COMMENT '命中黑名单行数',
+                                  `dispatched_batches` INT NOT NULL DEFAULT 0 COMMENT '已投递MQ分片批数',
+                                  `dispatched_items` BIGINT NOT NULL DEFAULT 0 COMMENT '已投递MQ消息总数',
+                                  `fail_reason` VARCHAR(255) DEFAULT NULL COMMENT '失败原因',
+                                  `cancelled_at` DATETIME DEFAULT NULL COMMENT '首次撤回时间',
+                                  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                                  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                                  PRIMARY KEY (`id`),
+                                  UNIQUE KEY `uk_task_id` (`task_id`),
+                                  KEY `idx_create_time` (`create_time`),
+                                  KEY `idx_status_create_time` (`status`, `create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='群发任务元数据与终态统计表';
 
 -- 预置一条登录验证码测试模板（高优验证码有效发送期 60 秒，过期即弃绝不补发）
 INSERT INTO `msg_template` (`template_code`, `channel_type`, `priority`, `ttl_seconds`, `content`, `status`)

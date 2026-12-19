@@ -2,6 +2,7 @@ package com.notifyhub.core.service;
 
 import com.notifyhub.core.channel.EmailChannelSender;
 import com.notifyhub.core.client.VendorClient;
+import com.notifyhub.core.common.BizException;
 import com.notifyhub.core.common.ErrorCode;
 import com.notifyhub.core.common.MsgStatus;
 import com.notifyhub.core.config.StatusReaperConfig;
@@ -14,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -76,6 +78,55 @@ public class DeliveryReconciler {
      */
     public int reconcileUnknown() {
         return reconcileUnknown(new ConsecutiveFailureTracker(properties.getMaxConsecutiveQueryFailures()));
+    }
+
+    /**
+     * 面向管理端单条流水触发一次主动对账：严格校验仅允许 {@code 20} 或 {@code 45} 状态的 SMS 流水，
+     * 并复用与后台定时任务完全一致的 CAS 条件更新，绝不破坏单向状态机。
+     */
+    public SingleReconcileOutcome reconcileSingle(String messageId) {
+        String normalized = StringUtils.hasText(messageId) ? messageId.trim() : null;
+        if (normalized == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "messageId不能为空");
+        }
+        MsgRecord record = msgRecordMapper.selectByMessageId(normalized);
+        if (record == null) {
+            throw new BizException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+        int previousStatus = record.getStatus() == null ? -1 : record.getStatus();
+        if (previousStatus != MsgStatus.VENDOR_ACCEPTED && previousStatus != MsgStatus.UNKNOWN) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "仅状态为 20(通道已受理) 或 45(结果未知) 的短信流水支持立即查单对账，当前状态: " + previousStatus);
+        }
+        if (isResolvedAsEmail(record)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "邮件渠道不支持外部短信供应商主动查单对账");
+        }
+
+        LocalDateTime dbNow = compensationPolicy.currentDbNow();
+        VendorDeliveryQueryResp resp =
+                vendorClient.queryDeliveryStatus(record.getVendorCode(), record.getMessageId());
+
+        boolean updated;
+        String vendorStatus;
+        if (resp == null) {
+            vendorStatus = "UNAVAILABLE";
+            updated = handlePendingOrUnavailable(record, previousStatus, null, "管理端手动查单请求失败");
+        } else {
+            vendorStatus = resp.getDeliveryStatus();
+            updated = applyQueryResponse(record, previousStatus, resp, dbNow);
+        }
+
+        MsgRecord latest = msgRecordMapper.selectByMessageId(normalized);
+        int currentStatus = latest != null && latest.getStatus() != null ? latest.getStatus() : previousStatus;
+        return new SingleReconcileOutcome(previousStatus, currentStatus, vendorStatus, updated, latest);
+    }
+
+    public record SingleReconcileOutcome(
+            int previousStatus,
+            int currentStatus,
+            String vendorQueryStatus,
+            boolean updated,
+            MsgRecord record) {
     }
 
     private int reconcileVendorAccepted(ConsecutiveFailureTracker tracker) {

@@ -123,6 +123,17 @@ notify:
     cancel-check-interval-lines: 100
     cancel-cache-max-size: 10000
     cancel-negative-cache-ttl-ms: 500
+  admin:
+    auth-enabled: ${NOTIFY_ADMIN_AUTH_ENABLED:true}
+    username: ${NOTIFY_ADMIN_USERNAME:admin}
+    password: ${NOTIFY_ADMIN_PASSWORD:admin123}
+    jwt-secret: ${NOTIFY_ADMIN_JWT_SECRET:notifyhub-local-dev-jwt-secret-please-override-in-prod-2026}
+    token-ttl-seconds: ${NOTIFY_ADMIN_TOKEN_TTL_SECONDS:86400}
+  chaos-lab:
+    enabled: ${NOTIFY_CHAOS_LAB_ENABLED:true}
+    mock-vendor-base-url: ${NOTIFY_CHAOS_MOCK_VENDOR_BASE_URL:}
+    connect-timeout-ms: 1500
+    read-timeout-ms: 5000
 
 rocketmq:
   name-server: 127.0.0.1:9876

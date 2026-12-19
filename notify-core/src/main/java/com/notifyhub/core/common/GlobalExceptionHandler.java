@@ -2,6 +2,8 @@ package com.notifyhub.core.common;
 
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -20,6 +22,16 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * 处理管理端权限或功能开关拒绝异常（返回 HTTP 403）。
+     */
+    @ExceptionHandler(AdminForbiddenException.class)
+    public ResponseEntity<Result<Void>> handleAdminForbidden(AdminForbiddenException ex) {
+        log.warn("管理端访问受限: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Result.fail(ErrorCode.FORBIDDEN.getCode(), ex.getMessage()));
+    }
 
     /**
      * 处理可控业务异常。
