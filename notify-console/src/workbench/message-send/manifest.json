@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "1.0.0",
+  "instanceId": "message-send",
+  "feature": "发送消息（NotifyHub 全链路触达）",
+  "hostingMode": "dev-route",
+  "route": "/dev/workbench/message-send",
+  "startCommand": "cd notify-console && npm run dev",
+  "snapshotCommand": "cd notify-console && npm run workbench:snapshot:message-send",
+  "uninstallCommand": "cd notify-console && npm run workbench:uninstall -- message-send",
+  "installedAt": "2026-12-19T08:14:04.484Z",
+  "hostRegistrations": [
+    "src/App.tsx",
+    "src/components/layout/AppShell.tsx",
+    "src/pages/MessageRecordsPage.tsx"
+  ],
+  "packageScripts": [
+    "workbench:snapshot:message-send"
+  ],
+  "ownedFiles": [
+    {
+      "path": "src/workbench/message-send/README.md",
+      "sha256": "0aed0559aaa7ef5859f2c3f5a516ee287517cff8e111aafcc79d14939aa28089"
+    },
+    {
+      "path": "src/workbench/message-send/vite-env.d.ts",
+      "sha256": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5"
+    },
+    {
+      "path": "src/workbench/message-send/index.ts",
+      "sha256": "c0318d55158b48c5f166abddcd44ed6082dab83c9b83b8976092bd3ed4972542"
+    },
+    {
+      "path": "src/workbench/message-send/types.ts",
+      "sha256": "e1819a196a74214bff718fec041563488059d325aae19b2b9af2dae5a55de620"
+    },
+    {
+      "path": "src/workbench/message-send/MessageSendWorkbenchPage.tsx",
+      "sha256": "c777f59ee5885e37606d322322567f33d8ba954a32efe3ae80fd13ec75bc631b"
+    },
+    {
+      "path": "src/workbench/message-send/spec/messageSendSpec.ts",
+      "sha256": "96596c6f654db383f7130d990464e23ba5ecb1131890ea7a4be7eb7ec5c9d22c"
+    },
+    {
+      "path": "src/workbench/message-send/lib/pathMatcher.ts",
+      "sha256": "de8136c92a0037edd670db3bdcf3cb59ce721a1d5a1b036c5daae1cc0288b4b0"
+    },
+    {
+      "path": "src/workbench/message-send/lib/evidenceAdapter.ts",
+      "sha256": "29d5051c7714900e958442ab212fdf37846b36cafb320c14e499486035b83cd6"
+    },
+    {
+      "path": "src/workbench/message-send/data/localSnapshot.json",
+      "sha256": "a82f7dc8e9a445a0b64053599dff615a0c03f2a74b7c85e97dd4558e2132b9bb"
+    },
+    {
+      "path": "src/workbench/message-send/components/NatureBadge.tsx",
+      "sha256": "cc7d56fcb979a790878e1a53ea26d9fc8a1bc01d6d4d524913df6c433bb80968"
+    },
+    {
+      "path": "src/workbench/message-send/components/WorkbenchHeader.tsx",
+      "sha256": "3e59c9e9978acb90d1ff99d3edfe96d6523ef81f7aebfc741d6f82c338b6541b"
+    },
+    {
+      "path": "src/workbench/message-send/components/PanoramaSidebar.tsx",
+      "sha256": "16a99b3295308294043174bc111fa1dc313b01d96c5f19b164c8b02dbad710cf"
+    },
+    {
+      "path": "src/workbench/message-send/components/FlowCanvas.tsx",
+      "sha256": "d639045d8ede436a0546a7f011dfe02919be5922cf3d5df7fd72b15bcbfbf7c0"
+    },
+    {
+      "path": "src/workbench/message-send/components/NodeInspector.tsx",
+      "sha256": "d78223834e6033f4dcd1ab083be571caf5a2fb10d705928acf896441443cf71e"
+    },
+    {
+      "path": "src/workbench/message-send/components/EvidenceDrawer.tsx",
+      "sha256": "d6e7d98f5699a95d6572837814cd9ceae89504fea3e3dedf45a5867e4ce16a9f"
+    },
+    {
+      "path": "src/workbench/message-send/components/HandoffDialog.tsx",
+      "sha256": "236a2411c62a6e7c565602d5d5b904bad01980488028b9a9c3fc79296bc4e769"
+    },
+    {
+      "path": "scripts/workbench/export-message-send-snapshot.mjs",
+      "sha256": "5fc8c2d23858ba27b55a83811b4e8ad2106f8e4467d3dc1c7c94d9bffd6e822b"
+    }
+  ]
+}

@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "workbench:snapshot:message-send": "node scripts/workbench/export-message-send-snapshot.mjs",
+    "workbench:uninstall": "node scripts/workbench/uninstall.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

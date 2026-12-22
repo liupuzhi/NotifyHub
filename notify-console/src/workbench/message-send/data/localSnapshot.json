@@ -1,0 +1,1072 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-12-19T08:01:16.500Z",
+  "gitCommit": "3e6e010",
+  "sourceDescription": "本地只读脱敏快照（采集自 MySQL notify_hub / mock_vendor 与 logs/notify-core.log、logs/mock-vendor.log；所有手机号、邮箱与验证码已脱敏）",
+  "coverageNotes": {
+    "fullDbRecordCount": 45262,
+    "curatedRunCount": 13,
+    "vendorIdempotencyCount": 805,
+    "coreLogLinesScanned": 1112,
+    "vendorLogLinesScanned": 103,
+    "knownGaps": [
+      "当前本地 MySQL 中 requeue_count > 0 与 query_count > 0 均为 0 条，后台自动补投/主动查单循环缺少实测记录（静态机制可完整展开，实测状态显式标为未观测）。",
+      "logs/notify-core.log 仅覆盖 2026-12-17 进程运行窗口，12-13 历史压测流水（如邮件 EMAIL_MOCK、12-13 撤回与 4012 过期样本）无对应进程日志，工作台保留日志缺口而非推断补齐。",
+      "入口 6 关责任链通过时（正常受理）不打印逐关 INFO 日志，因此正常消息的第 1~5 关仅能由入库结果间接佐证，无法区分单关耗时。"
+    ]
+  },
+  "globalStats": {
+    "totalMsgRecords": 45262,
+    "msgBreakdown": [
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": null,
+        "status": 10,
+        "errorCode": null,
+        "count": 4
+      },
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": "VENDOR_A",
+        "status": 20,
+        "errorCode": null,
+        "count": 11
+      },
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": "VENDOR_A",
+        "status": 30,
+        "errorCode": null,
+        "count": 14250
+      },
+      {
+        "channelType": "SMS",
+        "priority": 1,
+        "vendorCode": "VENDOR_A",
+        "status": 30,
+        "errorCode": null,
+        "count": 5182
+      },
+      {
+        "channelType": "EMAIL",
+        "priority": 2,
+        "vendorCode": "EMAIL_MOCK",
+        "status": 30,
+        "errorCode": null,
+        "count": 2998
+      },
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": "VENDOR_B",
+        "status": 30,
+        "errorCode": null,
+        "count": 1817
+      },
+      {
+        "channelType": "SMS",
+        "priority": 1,
+        "vendorCode": "VENDOR_B",
+        "status": 30,
+        "errorCode": null,
+        "count": 1022
+      },
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": null,
+        "status": 40,
+        "errorCode": null,
+        "count": 19373
+      },
+      {
+        "channelType": "SMS",
+        "priority": 2,
+        "vendorCode": null,
+        "status": 40,
+        "errorCode": 4012,
+        "count": 603
+      },
+      {
+        "channelType": "SMS",
+        "priority": 1,
+        "vendorCode": "VENDOR_A",
+        "status": 45,
+        "errorCode": 5003,
+        "count": 2
+      }
+    ],
+    "vendorBreakdown": [
+      {
+        "vendorCode": "VENDOR_A",
+        "status": 1,
+        "deliveryStatus": 0,
+        "count": 2
+      },
+      {
+        "vendorCode": "VENDOR_A",
+        "status": 1,
+        "deliveryStatus": 1,
+        "count": 772
+      },
+      {
+        "vendorCode": "VENDOR_B",
+        "status": 1,
+        "deliveryStatus": 1,
+        "count": 31
+      }
+    ],
+    "templates": [
+      {
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "ttlSeconds": 60,
+        "content": "您的登录验证码是 ${code}，5分钟内有效。",
+        "status": 1
+      },
+      {
+        "templateCode": "SMS_CHAOS_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "ttlSeconds": 3600,
+        "content": "【AegisOps演练】亲爱的 ${name}，限时活动优惠码 ${coupon} 即将生效！",
+        "status": 1
+      },
+      {
+        "templateCode": "SMS_CHAOS_DISABLED",
+        "channelType": "SMS",
+        "priority": 2,
+        "ttlSeconds": 3600,
+        "content": "【AegisOps演练】该模板已停用，验证码 ${code}。",
+        "status": 0
+      }
+    ],
+    "batchTasks": [
+      {
+        "taskId": "TASK_66de9cbc506c438a8129d231e19b2a7b",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "fileName": "chaos_wrong_promo_5000.csv",
+        "status": "COMPLETED",
+        "totalLines": 5000,
+        "validCount": 5000,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 10,
+        "dispatchedItems": 5000,
+        "failReason": null,
+        "cancelledAt": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      {
+        "taskId": "TASK_0f59e87d3be24d3bbabc83f5974ff882",
+        "templateCode": "SMS_BATCH_IT_TPL",
+        "fileName": "cancel-test.csv",
+        "status": "CANCELLED",
+        "totalLines": 1,
+        "validCount": 1,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 0,
+        "dispatchedItems": 0,
+        "failReason": "org.apache.rocketmq.remoting.exception.RemotingConnectException: connect to null failed",
+        "cancelledAt": "2026-12-17 15:42:34",
+        "createTime": "2026-12-17 15:42:33",
+        "updateTime": "2026-12-17 15:42:33"
+      },
+      {
+        "taskId": "TASK_53eeeb68dd7b462e9361d94764e1b461",
+        "templateCode": "SMS_BATCH_IT_TPL",
+        "fileName": "crowd.csv",
+        "status": "FAILED",
+        "totalLines": 605,
+        "validCount": 602,
+        "invalidCount": 2,
+        "blacklistedCount": 1,
+        "dispatchedBatches": 0,
+        "dispatchedItems": 0,
+        "failReason": "org.apache.rocketmq.remoting.exception.RemotingConnectException: connect to null failed",
+        "cancelledAt": null,
+        "createTime": "2026-12-17 15:42:33",
+        "updateTime": "2026-12-17 15:42:33"
+      }
+    ]
+  },
+  "circuitBreakerEvents": [
+    {
+      "timestamp": "2026-12-17T21:17:46.854+08:00",
+      "source": "notify-core.log",
+      "lineNo": 223,
+      "message": "[CIRCUIT-BREAKER] 熔断器状态流转: name=vendorA, transition=State transition from CLOSED to OPEN"
+    },
+    {
+      "timestamp": "2026-12-17T21:18:01.855+08:00",
+      "source": "notify-core.log",
+      "lineNo": 272,
+      "message": "[CIRCUIT-BREAKER] 熔断器状态流转: name=vendorA, transition=State transition from OPEN to HALF_OPEN"
+    },
+    {
+      "timestamp": "2026-12-17T21:18:09.301+08:00",
+      "source": "notify-core.log",
+      "lineNo": 311,
+      "message": "[CIRCUIT-BREAKER] 熔断器状态流转: name=vendorA, transition=State transition from HALF_OPEN to CLOSED"
+    }
+  ],
+  "runs": [
+    {
+      "runId": "MSG_857fe4a93fd246d2be77453297400644",
+      "messageId": "MSG_857fe4a93fd246d2be77453297400644",
+      "bizId": "CHAOS_F3_OTP_bd7e8faf",
+      "title": "高优验证码跳过黑名单并经 VENDOR_A 送达",
+      "category": "normal",
+      "primaryLineId": "single-send",
+      "relatedQuestions": [
+        "RQ-4"
+      ],
+      "summary": "同一黑名单接收人（138****4006）触发高优 SMS_LOGIN_OTP，第 5 关依据 skip-high-priority=true 放行，经主通道 VENDOR_A 送达并收敛至 30。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_857fe4a93fd246d2be77453297400644",
+        "bizId": "CHAOS_F3_OTP_bd7e8faf",
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "receiverMasked": "138****4006",
+        "renderedContentSanitized": "您的登录验证码是 ******，5分钟内有效。",
+        "vendorCode": "VENDOR_A",
+        "vendorMsgId": "VA_3670c7494804406f927f8d660a1c6fb7",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 21:19:08",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_A",
+          "messageId": "MSG_857fe4a93fd246d2be77453297400644",
+          "receiverMasked": "138****4006",
+          "contentHash": "5af5c5f0ff4731b9603c130dd736641a",
+          "status": 1,
+          "vendorMsgId": "VA_3670c7494804406f927f8d660a1c6fb7",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:09",
+          "updateTime": "2026-12-17 21:18:09"
+        }
+      ],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 290,
+          "timestamp": "2026-12-17T21:18:09.002+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_1",
+          "logger": "c.n.c.m.c.HighPrioritySmsConsumer",
+          "message": "消费高优短信: messageId=MSG_857fe4a93fd246d2be77453297400644, reconsumeTimes=0"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 293,
+          "timestamp": "2026-12-17T21:18:09.038+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_1",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_857fe4a93fd246d2be77453297400644, vendor=VENDOR_A, vendorMsgId=VA_3670c7494804406f927f8d660a1c6fb7"
+        }
+      ]
+    },
+    {
+      "runId": "INTERCEPT_CHAOS_F3_PROMO_bd7e8faf",
+      "messageId": null,
+      "bizId": "CHAOS_F3_PROMO_bd7e8faf",
+      "title": "同黑名单号发低优营销在第 5 关被拦截（零落库）",
+      "category": "intercepted",
+      "primaryLineId": "single-send",
+      "relatedQuestions": [
+        "RQ-4"
+      ],
+      "summary": "与上一条同接收人但为低优营销短信，第 5 关 BlacklistHandler 拒绝（4006），回溯释放第 2 关 SETNX 防重键，不写 msg_record 与 MQ。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": null,
+      "vendorRecords": [],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 288,
+          "timestamp": "2026-12-17T21:18:08.993+08:00",
+          "level": "INFO",
+          "thread": "http-nio-8080-exec-17",
+          "logger": "c.n.core.chain.handler.BlacklistHandler",
+          "message": "命中渠道黑名单拦截: bizId=CHAOS_F3_PROMO_bd7e8faf, templateCode=SMS_CHAOS_PROMO, channelType=SMS, receiver=138****4006"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_6786cf7a775347c091d7a0653f1e2e77",
+      "messageId": "MSG_6786cf7a775347c091d7a0653f1e2e77",
+      "bizId": "CHAOS_F6_IDEM_a6f9ceb9",
+      "title": "同 bizId 并发重放：首次送达 + 第二次命中 SETNX 防重",
+      "category": "normal",
+      "primaryLineId": "single-send",
+      "relatedQuestions": [
+        "RQ-4"
+      ],
+      "summary": "首次请求抢占 notify:idem:{bizId} 并正常送达（30）；4ms 后同 bizId 重放直接被第 2 关 IdempotencyHandler 以 4005 拦截，未穿透 MySQL 唯一索引。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_6786cf7a775347c091d7a0653f1e2e77",
+        "bizId": "CHAOS_F6_IDEM_a6f9ceb9",
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "receiverMasked": "138****4005",
+        "renderedContentSanitized": "您的登录验证码是 ******，5分钟内有效。",
+        "vendorCode": "VENDOR_A",
+        "vendorMsgId": "VA_ec4a61f63dd14dfbb1fb7f22043a739d",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 21:19:09",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_A",
+          "messageId": "MSG_6786cf7a775347c091d7a0653f1e2e77",
+          "receiverMasked": "138****4005",
+          "contentHash": "1c765e9f81b69e4b81a328a43fb55972",
+          "status": 1,
+          "vendorMsgId": "VA_ec4a61f63dd14dfbb1fb7f22043a739d",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:09",
+          "updateTime": "2026-12-17 21:18:09"
+        }
+      ],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 344,
+          "timestamp": "2026-12-17T21:18:09.801+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "c.n.c.m.c.HighPrioritySmsConsumer",
+          "message": "消费高优短信: messageId=MSG_6786cf7a775347c091d7a0653f1e2e77, reconsumeTimes=0"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 345,
+          "timestamp": "2026-12-17T21:18:09.805+08:00",
+          "level": "INFO",
+          "thread": "http-nio-8080-exec-28",
+          "logger": "c.n.c.chain.handler.IdempotencyHandler",
+          "message": "命中 Redis SETNX 防重拦截: bizId=CHAOS_F6_IDEM_a6f9ceb9"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 350,
+          "timestamp": "2026-12-17T21:18:09.830+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_6786cf7a775347c091d7a0653f1e2e77, vendor=VENDOR_A, vendorMsgId=VA_ec4a61f63dd14dfbb1fb7f22043a739d"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_df8e63221e2f49e99619169c33867d62",
+      "messageId": "MSG_df8e63221e2f49e99619169c33867d62",
+      "bizId": "CHAOS_F1_f3042583_26",
+      "title": "VENDOR_A 返回 HTTP 500 → 单次降级切流 VENDOR_B 送达",
+      "category": "failover",
+      "primaryLineId": "failover-dispatch",
+      "relatedQuestions": [
+        "RQ-5"
+      ],
+      "summary": "熔断器尚未跳闸（CLOSED），实际调用 VENDOR_A 并收到 HTTP 500（5001 确定未送达），fallbackToVendorB 切流 VENDOR_B 成功送达（30）。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_df8e63221e2f49e99619169c33867d62",
+        "bizId": "CHAOS_F1_f3042583_26",
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "receiverMasked": "138****0026",
+        "renderedContentSanitized": "您的登录验证码是 ******，5分钟内有效。",
+        "vendorCode": "VENDOR_B",
+        "vendorMsgId": "VB_c4c5781539854b97b27cf09e1505732c",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 21:18:46",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:17:47",
+        "updateTime": "2026-12-17 21:17:47"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_B",
+          "messageId": "MSG_df8e63221e2f49e99619169c33867d62",
+          "receiverMasked": "138****0026",
+          "contentHash": "804df727b67a817d6cf34a552eeee44e",
+          "status": 1,
+          "vendorMsgId": "VB_c4c5781539854b97b27cf09e1505732c",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:17:46",
+          "updateTime": "2026-12-17 21:17:46"
+        }
+      ],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 174,
+          "timestamp": "2026-12-17T21:17:46.536+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "c.n.c.m.c.HighPrioritySmsConsumer",
+          "message": "消费高优短信: messageId=MSG_df8e63221e2f49e99619169c33867d62, reconsumeTimes=0"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 179,
+          "timestamp": "2026-12-17T21:17:46.734+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "com.notifyhub.core.client.VendorClient",
+          "message": "调用VENDOR_A返回异常状态: messageId=MSG_df8e63221e2f49e99619169c33867d62, status=500, body={\"vendorCode\":\"VENDOR_A\",\"message\":\"VENDOR_A模拟通道故障(failRate=0.85)\"}"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 185,
+          "timestamp": "2026-12-17T21:17:46.735+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "c.n.core.client.SmsVendorGateway",
+          "message": "主通道 VENDOR_A 调用失败且确定未送达，降级切流至备用通道 VENDOR_B: messageId=MSG_df8e63221e2f49e99619169c33867d62, error=VENDOR_A返回异常状态: 500"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 195,
+          "timestamp": "2026-12-17T21:17:46.773+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_3",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_df8e63221e2f49e99619169c33867d62, vendor=VENDOR_B, vendorMsgId=VB_c4c5781539854b97b27cf09e1505732c"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_68a631fe447548b99720d443aeaa3d44",
+      "messageId": "MSG_68a631fe447548b99720d443aeaa3d44",
+      "bizId": "CHAOS_F1_f3042583_12",
+      "title": "vendorA 熔断器 OPEN → 零穿透快速切流 VENDOR_B 送达",
+      "category": "failover",
+      "primaryLineId": "failover-dispatch",
+      "relatedQuestions": [
+        "RQ-5"
+      ],
+      "summary": "表象与上条完全一致（均为 30 + VENDOR_B），但日志证实 vendorA 已 OPEN，抛出 CallNotPermittedException 零穿透主通道，3ms 内直切 VENDOR_B。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_68a631fe447548b99720d443aeaa3d44",
+        "bizId": "CHAOS_F1_f3042583_29",
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "receiverMasked": "138****0029",
+        "renderedContentSanitized": "您的登录验证码是 ******，5分钟内有效。",
+        "vendorCode": "VENDOR_B",
+        "vendorMsgId": "VB_a4c87269e12c45e2824cb8e173305be5",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 21:18:46",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:17:47",
+        "updateTime": "2026-12-17 21:17:47"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_B",
+          "messageId": "MSG_68a631fe447548b99720d443aeaa3d44",
+          "receiverMasked": "138****0029",
+          "contentHash": "177d9cdadcadb4c955514c980eba7d93",
+          "status": 1,
+          "vendorMsgId": "VB_a4c87269e12c45e2824cb8e173305be5",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:17:46",
+          "updateTime": "2026-12-17 21:17:46"
+        }
+      ],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 222,
+          "timestamp": "2026-12-17T21:17:46.854+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_1",
+          "logger": "c.n.c.m.c.HighPrioritySmsConsumer",
+          "message": "消费高优短信: messageId=MSG_68a631fe447548b99720d443aeaa3d44, reconsumeTimes=0"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 225,
+          "timestamp": "2026-12-17T21:17:46.857+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_1",
+          "logger": "c.n.core.client.SmsVendorGateway",
+          "message": "主通道 VENDOR_A 熔断器拒绝放行，快速切流至备用通道 VENDOR_B: messageId=MSG_68a631fe447548b99720d443aeaa3d44, reason=CircuitBreaker 'vendorA' is OPEN and does not permit further calls"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 238,
+          "timestamp": "2026-12-17T21:17:46.895+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_1",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_68a631fe447548b99720d443aeaa3d44, vendor=VENDOR_B, vendorMsgId=VB_a4c87269e12c45e2824cb8e173305be5"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_e31fccf21b524337a1714245b9fe74dd",
+      "messageId": "MSG_e31fccf21b524337a1714245b9fe74dd",
+      "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1001",
+      "title": "群发低优遇 HALF_OPEN 探测限流 → 快速切流 VENDOR_B 送达",
+      "category": "failover",
+      "primaryLineId": "failover-dispatch",
+      "relatedQuestions": [
+        "RQ-5"
+      ],
+      "summary": "冷却 15s 进入 HALF_OPEN 后，5 个探测名额占满，群发分片内该消息被熔断器快速拒绝并直切 VENDOR_B；52ms 后探测成功熔断器自愈 CLOSED。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_e31fccf21b524337a1714245b9fe74dd",
+        "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1001",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "139****1000",
+        "renderedContentSanitized": "【AegisOps演练】亲爱的 演练用户1000，限时活动优惠码 WRONG-COUPON-999 即将生效！",
+        "vendorCode": "VENDOR_B",
+        "vendorMsgId": "VB_925a9fd734c34d9a8e4e4cbdf41be418",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 22:18:09",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_B",
+          "messageId": "MSG_e31fccf21b524337a1714245b9fe74dd",
+          "receiverMasked": "139****1000",
+          "contentHash": "f7277a9a226e3cfa523afdc7e372eebd",
+          "status": 1,
+          "vendorMsgId": "VB_925a9fd734c34d9a8e4e4cbdf41be418",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:09",
+          "updateTime": "2026-12-17 21:18:09"
+        }
+      ],
+      "batchTask": {
+        "taskId": "TASK_66de9cbc506c438a8129d231e19b2a7b",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "fileName": "chaos_wrong_promo_5000.csv",
+        "status": "COMPLETED",
+        "totalLines": 5000,
+        "validCount": 5000,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 10,
+        "dispatchedItems": 5000,
+        "failReason": null,
+        "cancelledAt": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 306,
+          "timestamp": "2026-12-17T21:18:09.249+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-low-group_3",
+          "logger": "c.n.core.client.SmsVendorGateway",
+          "message": "主通道 VENDOR_A 熔断器拒绝放行，快速切流至备用通道 VENDOR_B: messageId=MSG_e31fccf21b524337a1714245b9fe74dd, reason=CircuitBreaker 'vendorA' is HALF_OPEN and does not permit further calls"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 313,
+          "timestamp": "2026-12-17T21:18:09.315+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-low-group_3",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_e31fccf21b524337a1714245b9fe74dd, vendor=VENDOR_B, vendorMsgId=VB_925a9fd734c34d9a8e4e4cbdf41be418"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_7aca172c3a7548679f7e2ee3aa425394",
+      "messageId": "MSG_7aca172c3a7548679f7e2ee3aa425394",
+      "bizId": "CHAOS_F2_TIMEOUT_4e3ef6ea_1",
+      "title": "VENDOR_A 5000ms 读超时 → 禁切流落 45（供应商已受理 PENDING）",
+      "category": "anomaly",
+      "primaryLineId": "failover-dispatch",
+      "relatedQuestions": [
+        "RQ-3"
+      ],
+      "summary": "主通道读超时触发 5003，网关严禁盲切 VENDOR_B 且消费端不重投，中台落 45；核对 mock_vendor 幂等表证实 VENDOR_A 实际已受理（PENDING），禁切流成功防止双发。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_7aca172c3a7548679f7e2ee3aa425394",
+        "bizId": "CHAOS_F2_7573875c_0",
+        "templateCode": "SMS_LOGIN_OTP",
+        "channelType": "SMS",
+        "priority": 1,
+        "receiverMasked": "138****0045",
+        "renderedContentSanitized": "您的登录验证码是 ******，5分钟内有效。",
+        "vendorCode": "VENDOR_A",
+        "vendorMsgId": null,
+        "status": 45,
+        "failReason": "调用VENDOR_A失败，结果未知: I/O error on POST request for \"http://localhost:8081/mock/vendor-a/send\": Read timed out",
+        "errorCode": 5003,
+        "expireTime": "2026-12-17 21:19:02",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": "2026-12-17 21:18:38",
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:03",
+        "updateTime": "2026-12-17 21:18:08"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_A",
+          "messageId": "MSG_7aca172c3a7548679f7e2ee3aa425394",
+          "receiverMasked": "138****0045",
+          "contentHash": "7c7a79b83c57270a3e103e7b0b933c07",
+          "status": 1,
+          "vendorMsgId": "VA_4f58b77ff5284b768ba7216d1a015bb3",
+          "deliveryStatus": 0,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:02",
+          "updateTime": "2026-12-17 21:18:08"
+        }
+      ],
+      "batchTask": null,
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 273,
+          "timestamp": "2026-12-17T21:18:02.781+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_2",
+          "logger": "c.n.c.m.c.HighPrioritySmsConsumer",
+          "message": "消费高优短信: messageId=MSG_7aca172c3a7548679f7e2ee3aa425394, reconsumeTimes=0"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 276,
+          "timestamp": "2026-12-17T21:18:07.790+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_2",
+          "logger": "com.notifyhub.core.client.VendorClient",
+          "message": "调用VENDOR_A失败，结果未知: messageId=MSG_7aca172c3a7548679f7e2ee3aa425394, error=I/O error on POST request for \"http://localhost:8081/mock/vendor-a/send\": Read timed out"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 278,
+          "timestamp": "2026-12-17T21:18:07.791+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_2",
+          "logger": "c.n.core.client.SmsVendorGateway",
+          "message": "主通道 VENDOR_A 响应超时结果未知，禁止盲切 VENDOR_B 防重复发送: messageId=MSG_7aca172c3a7548679f7e2ee3aa425394, error=调用VENDOR_A失败，结果未知: I/O error on POST request for \"http://localhost:8081/mock/vendor-a/send\": Read timed out"
+        },
+        {
+          "source": "notify-core.log",
+          "lineNo": 279,
+          "timestamp": "2026-12-17T21:18:07.791+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-high-group_2",
+          "logger": "c.notifyhub.core.mq.ConsumerSendBridge",
+          "message": "高优短信结果未知，不再重投，等待回执或主动反查确认: messageId=MSG_7aca172c3a7548679f7e2ee3aa425394, vendorCode=VENDOR_A, error=调用VENDOR_A失败，结果未知: I/O error on POST request for \"http://localhost:8081/mock/vendor-a/send\": Read timed out"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_67c2278275474804a6e78b90195a62eb",
+      "messageId": "MSG_67c2278275474804a6e78b90195a62eb",
+      "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1217",
+      "title": "【跨源分歧】中台停在 10，供应商已送达且回执 Connection refused",
+      "category": "divergence",
+      "primaryLineId": "callback-logbus",
+      "relatedQuestions": [
+        "RQ-1",
+        "RQ-2"
+      ],
+      "summary": "V5 不落 15 发送中；停机前外发 VENDOR_A 成功，但 20 事件未刷盘且回执因停机 Connection refused。中台流水停在 10（无 vendorCode），与供应商侧 DELIVERED 明显分歧。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_67c2278275474804a6e78b90195a62eb",
+        "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1217",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "139****1216",
+        "renderedContentSanitized": "【AegisOps演练】亲爱的 演练用户1216，限时活动优惠码 WRONG-COUPON-999 即将生效！",
+        "vendorCode": null,
+        "vendorMsgId": null,
+        "status": 10,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 22:18:09",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:13",
+        "updateTime": "2026-12-17 21:18:13"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_A",
+          "messageId": "MSG_67c2278275474804a6e78b90195a62eb",
+          "receiverMasked": "139****1216",
+          "contentHash": "0e94d0d5afe6631e00fb07503d8fd6a2",
+          "status": 1,
+          "vendorMsgId": "VA_5e2ea26a1bb543dc92f8f1074330951e",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:13",
+          "updateTime": "2026-12-17 21:18:13"
+        }
+      ],
+      "batchTask": {
+        "taskId": "TASK_66de9cbc506c438a8129d231e19b2a7b",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "fileName": "chaos_wrong_promo_5000.csv",
+        "status": "COMPLETED",
+        "totalLines": 5000,
+        "validCount": 5000,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 10,
+        "dispatchedItems": 5000,
+        "failReason": null,
+        "cancelledAt": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 1317,
+          "timestamp": "2026-12-17T21:18:13.388+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-low-group_3",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_67c2278275474804a6e78b90195a62eb, vendor=VENDOR_A, vendorMsgId=VA_5e2ea26a1bb543dc92f8f1074330951e"
+        },
+        {
+          "source": "mock-vendor.log",
+          "lineNo": 92,
+          "timestamp": "2026-12-17T21:18:13.442+08:00",
+          "level": "WARN",
+          "thread": "mock-callback-worker-8",
+          "logger": "c.n.mock.service.MockCallbackDispatcher",
+          "message": "异步回调notify-core失败: vendor=VENDOR_A, url=http://localhost:8080/api/v1/callback/sms, messageId=MSG_67c2278275474804a6e78b90195a62eb, vendorMsgId=VA_5e2ea26a1bb543dc92f8f1074330951e, error=I/O error on POST request for \"http://localhost:8080/api/v1/callback/sms\": Connection refused"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_a805412b813d4687a662ee6334a69423",
+      "messageId": "MSG_a805412b813d4687a662ee6334a69423",
+      "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_613",
+      "title": "【对照样本】同为中台 10，Redis 抢占中断，供应商确无记录",
+      "category": "divergence",
+      "primaryLineId": "self-heal-reconcile",
+      "relatedQuestions": [
+        "RQ-1"
+      ],
+      "summary": "在 msg_record 中与 MSG_67c22782 完全同形（status=10, vendorCode=NULL），但日志与供应商幂等表证实它在 Redis tryClaim 阶段中断、从未调用供应商，可安全补投。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_a805412b813d4687a662ee6334a69423",
+        "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_613",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "139****0612",
+        "renderedContentSanitized": "【AegisOps演练】亲爱的 演练用户612，限时活动优惠码 WRONG-COUPON-999 即将生效！",
+        "vendorCode": null,
+        "vendorMsgId": null,
+        "status": 10,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 22:18:09",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:12",
+        "updateTime": "2026-12-17 21:18:12"
+      },
+      "vendorRecords": [],
+      "batchTask": {
+        "taskId": "TASK_66de9cbc506c438a8129d231e19b2a7b",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "fileName": "chaos_wrong_promo_5000.csv",
+        "status": "COMPLETED",
+        "totalLines": 5000,
+        "validCount": 5000,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 10,
+        "dispatchedItems": 5000,
+        "failReason": null,
+        "cancelledAt": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 767,
+          "timestamp": "2026-12-17T21:18:11.963+08:00",
+          "level": "WARN",
+          "thread": "ConsumeMessageThread_notify-core-sms-low-group_2",
+          "logger": "c.notifyhub.core.mq.ConsumerSendBridge",
+          "message": "低优群发短信外发失败: messageId=MSG_a805412b813d4687a662ee6334a69423, reconsumeTimes=0, exhausted=false, error=Redis command interrupted"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_66966ecb01d84c07a1cf6febe432df00",
+      "messageId": "MSG_66966ecb01d84c07a1cf6febe432df00",
+      "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1216",
+      "title": "【回执丢失】中台停在 20，供应商已送达但回执 Connection refused",
+      "category": "divergence",
+      "primaryLineId": "self-heal-reconcile",
+      "relatedQuestions": [
+        "RQ-2"
+      ],
+      "summary": "20 通道已受理已刷盘，但 55ms 后供应商异步回调命中中台停机窗口报 Connection refused；中台停在 20，需依赖 DeliveryReconciler（180s 后主动查单）收敛至 30。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_66966ecb01d84c07a1cf6febe432df00",
+        "bizId": "TASK_66de9cbc506c438a8129d231e19b2a7b_1216",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "139****1215",
+        "renderedContentSanitized": "【AegisOps演练】亲爱的 演练用户1215，限时活动优惠码 WRONG-COUPON-999 即将生效！",
+        "vendorCode": "VENDOR_A",
+        "vendorMsgId": "VA_322c41115ede47c9a98922bff957469b",
+        "status": 20,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-17 22:18:09",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 21:18:13",
+        "updateTime": "2026-12-17 21:18:13"
+      },
+      "vendorRecords": [
+        {
+          "vendorCode": "VENDOR_A",
+          "messageId": "MSG_66966ecb01d84c07a1cf6febe432df00",
+          "receiverMasked": "139****1215",
+          "contentHash": "e05ca8532818ff3f53c6b0a4d043c081",
+          "status": 1,
+          "vendorMsgId": "VA_322c41115ede47c9a98922bff957469b",
+          "deliveryStatus": 1,
+          "failReason": null,
+          "createTime": "2026-12-17 21:18:13",
+          "updateTime": "2026-12-17 21:18:13"
+        }
+      ],
+      "batchTask": {
+        "taskId": "TASK_66de9cbc506c438a8129d231e19b2a7b",
+        "templateCode": "SMS_CHAOS_PROMO",
+        "fileName": "chaos_wrong_promo_5000.csv",
+        "status": "COMPLETED",
+        "totalLines": 5000,
+        "validCount": 5000,
+        "invalidCount": 0,
+        "blacklistedCount": 0,
+        "dispatchedBatches": 10,
+        "dispatchedItems": 5000,
+        "failReason": null,
+        "cancelledAt": null,
+        "createTime": "2026-12-17 21:18:09",
+        "updateTime": "2026-12-17 21:18:09"
+      },
+      "logs": [
+        {
+          "source": "notify-core.log",
+          "lineNo": 1315,
+          "timestamp": "2026-12-17T21:18:13.369+08:00",
+          "level": "INFO",
+          "thread": "ConsumeMessageThread_notify-core-sms-low-group_3",
+          "logger": "c.n.core.channel.SmsChannelSender",
+          "message": "短信发送成功: messageId=MSG_66966ecb01d84c07a1cf6febe432df00, vendor=VENDOR_A, vendorMsgId=VA_322c41115ede47c9a98922bff957469b"
+        },
+        {
+          "source": "mock-vendor.log",
+          "lineNo": 90,
+          "timestamp": "2026-12-17T21:18:13.424+08:00",
+          "level": "WARN",
+          "thread": "mock-callback-worker-7",
+          "logger": "c.n.mock.service.MockCallbackDispatcher",
+          "message": "异步回调notify-core失败: vendor=VENDOR_A, url=http://localhost:8080/api/v1/callback/sms, messageId=MSG_66966ecb01d84c07a1cf6febe432df00, vendorMsgId=VA_322c41115ede47c9a98922bff957469b, error=I/O error on POST request for \"http://localhost:8080/api/v1/callback/sms\": Connection refused"
+        }
+      ]
+    },
+    {
+      "runId": "MSG_2a07a2ab3e3b4f3a8fd7a2ec57d94363",
+      "messageId": "MSG_2a07a2ab3e3b4f3a8fd7a2ec57d94363",
+      "bizId": "v5reg_email_4777241318446_0",
+      "title": "邮件渠道直达 30（EMAIL_MOCK 立即送达，无异步回执）",
+      "category": "normal",
+      "primaryLineId": "single-send",
+      "relatedQuestions": [],
+      "summary": "经 MSG_EMAIL_TOPIC 由 EmailConsumer 消费，EmailChannelSender 返回 deliveredImmediately=true 直接上报 30 事件（不经 20 与回调）；无当前进程日志（历史压测数据）。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_2a07a2ab3e3b4f3a8fd7a2ec57d94363",
+        "bizId": "v5reg_email_4777241318446_0",
+        "templateCode": "EMAIL_NOTICE_LOW",
+        "channelType": "EMAIL",
+        "priority": 2,
+        "receiverMasked": "u***@notifyhub.test",
+        "renderedContentSanitized": "尊敬的 Member0，您的账单已生成。",
+        "vendorCode": "EMAIL_MOCK",
+        "vendorMsgId": "EM_b2970e9893bd43b8a3dea9f61c59818e",
+        "status": 30,
+        "failReason": null,
+        "errorCode": null,
+        "expireTime": "2026-12-13 23:26:53",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-13 21:26:53",
+        "updateTime": "2026-12-13 21:26:53"
+      },
+      "vendorRecords": [],
+      "batchTask": null,
+      "logs": []
+    },
+    {
+      "runId": "MSG_fec5d7c44dfa437c84c322a7b96c9ef1",
+      "messageId": "MSG_fec5d7c44dfa437c84c322a7b96c9ef1",
+      "bizId": "TASK_ca4d97a47d1b4c87bd3566123842f038_501",
+      "title": "超期作废落 40 / 4012（消费前过期检查拦截，零外发）",
+      "category": "anomaly",
+      "primaryLineId": "self-heal-reconcile",
+      "relatedQuestions": [
+        "RQ-4"
+      ],
+      "summary": "expire_time（12-13）早于消费入库时间（12-17），MessageDispatchExecutor 在外发前命中 task.isExpired 直接落 40 / 4012，不调用供应商，也不进入 40 后台重投。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_fec5d7c44dfa437c84c322a7b96c9ef1",
+        "bizId": "TASK_ca4d97a47d1b4c87bd3566123842f038_501",
+        "templateCode": "SMS_BATCH_IT_TPL",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "138****0497",
+        "renderedContentSanitized": "大促通知：用户497，专属优惠码C0497",
+        "vendorCode": null,
+        "vendorMsgId": null,
+        "status": 40,
+        "failReason": "消息超过有效发送时间，已作废不再补发",
+        "errorCode": 4012,
+        "expireTime": "2026-12-13 23:30:19",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-17 16:33:22",
+        "updateTime": "2026-12-17 16:33:22"
+      },
+      "vendorRecords": [],
+      "batchTask": null,
+      "logs": []
+    },
+    {
+      "runId": "MSG_fd928582a1e74243b8b357a3dd8951ec",
+      "messageId": "MSG_fd928582a1e74243b8b357a3dd8951ec",
+      "bizId": "TASK_168e9717152b4cf1ab0a9272c2d8d265_19700",
+      "title": "群发消费前命中撤回标记落 40（errorCode=NULL，历史无任务表）",
+      "category": "anomaly",
+      "primaryLineId": "batch-send-cancel",
+      "relatedQuestions": [
+        "RQ-4",
+        "RQ-7"
+      ],
+      "summary": "BatchDispatchProcessor 检测到 taskId 已撤回，直接上报 40 群发任务已撤回且清空 errorCode（防进入 40 重投）；同时演示证据缺口：msg_batch_task 表中无对应历史任务元数据。",
+      "dataOrigin": "real_local_snapshot",
+      "msgRecord": {
+        "messageId": "MSG_fd928582a1e74243b8b357a3dd8951ec",
+        "bizId": "TASK_168e9717152b4cf1ab0a9272c2d8d265_19700",
+        "templateCode": "SMS_BATCH_PROMO",
+        "channelType": "SMS",
+        "priority": 2,
+        "receiverMasked": "136****9700",
+        "renderedContentSanitized": "【NotifyHub】会员专享福利 50 元券已到账。",
+        "vendorCode": null,
+        "vendorMsgId": null,
+        "status": 40,
+        "failReason": "群发任务已撤回",
+        "errorCode": null,
+        "expireTime": "2026-12-13 23:24:21",
+        "requeueCount": 0,
+        "queryCount": 0,
+        "nextQueryTime": null,
+        "nextRetryTime": null,
+        "createTime": "2026-12-13 21:24:28",
+        "updateTime": "2026-12-13 21:24:28"
+      },
+      "vendorRecords": [],
+      "batchTask": null,
+      "logs": []
+    }
+  ]
+}

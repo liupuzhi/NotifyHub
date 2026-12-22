@@ -44,3 +44,5 @@ docs
 notify-console/node_modules/
 notify-console/dist/
 notify-console/.env.local
+
+plan.md

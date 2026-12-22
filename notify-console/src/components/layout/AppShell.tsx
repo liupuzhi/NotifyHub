@@ -14,6 +14,9 @@ import {
   Send,
   ShieldCheck,
   Users,
+  // @workbench:message-send:start
+  Workflow,
+  // @workbench:message-send:end
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/cn'
@@ -44,6 +47,11 @@ const PAGE_TITLES: Record<string, string> = {
   '/messages': '发送流水与查单',
   '/risk': '风控与黑名单',
   '/chaos': '容灾与混沌演练台',
+  // @workbench:message-send:start
+  ...(import.meta.env.DEV
+    ? { '/dev/workbench/message-send': '发送消息 · 说明与审阅工作台' }
+    : {}),
+  // @workbench:message-send:end
 }
 
 export function AppShell() {
@@ -187,6 +195,53 @@ export function AppShell() {
             </ul>
           </>
         )}
+        {/* @workbench:message-send:start */}
+        {import.meta.env.DEV && (
+          <>
+            <div className="my-3 border-t border-[#E2E6EC] mx-3" />
+            {!isCompact && (
+              <div className="px-3.5 pb-1.5 text-[11px] font-medium text-[#1D4ED8]">开发审阅</div>
+            )}
+            <ul>
+              <li>
+                <NavLink
+                  to="/dev/workbench/message-send"
+                  onClick={() => setMobileOpen(false)}
+                  title={isCompact ? '发送消息工作台' : undefined}
+                  className={({ isActive }) =>
+                    cn(
+                      'relative flex h-9 items-center gap-2.5 px-3.5 text-[13px] transition-colors',
+                      isCompact && 'justify-center px-0',
+                      isActive
+                        ? 'bg-[#EFF6FF] font-semibold text-[#1D4ED8] before:absolute before:inset-y-1 before:left-0 before:w-[2px] before:bg-[#1D4ED8]'
+                        : 'text-[#475569] hover:bg-[#EFF6FF]/70 hover:text-[#1D4ED8]'
+                    )
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <Workflow
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          isActive ? 'text-[#1D4ED8]' : 'text-[#3B82F6]'
+                        )}
+                      />
+                      {!isCompact && (
+                        <span className="flex flex-1 items-center justify-between truncate">
+                          <span>发送消息工作台</span>
+                          <span className="rounded-[2px] border border-[#BFDBFE] bg-[#EFF6FF] px-1 py-0.2 font-telemetry text-[10px] text-[#1D4ED8]">
+                            DEV
+                          </span>
+                        </span>
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              </li>
+            </ul>
+          </>
+        )}
+        {/* @workbench:message-send:end */}
       </nav>
 
       {/* Footer user & collapse */}

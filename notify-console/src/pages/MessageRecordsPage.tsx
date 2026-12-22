@@ -8,6 +8,9 @@ import {
   useReactTable,
 } from '@tanstack/react-table'
 import { Eye, EyeOff, Flame, RefreshCw, RotateCcw, Search, Send } from 'lucide-react'
+// @workbench:message-send:start
+import { Workflow } from 'lucide-react'
+// @workbench:message-send:end
 import { toast } from 'sonner'
 import { adminApi } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
@@ -577,6 +580,22 @@ export function MessageRecordsPage() {
                     <span>去演练台重放回执</span>
                   </Button>
                 )}
+                {/* @workbench:message-send:start */}
+                {import.meta.env.DEV && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      navigate(
+                        `/dev/workbench/message-send?messageId=${encodeURIComponent(inspectedRecord.messageId)}`
+                      )
+                    }
+                  >
+                    <Workflow className="h-3.5 w-3.5 text-[#1D4ED8]" />
+                    <span>在工作台审阅</span>
+                  </Button>
+                )}
+                {/* @workbench:message-send:end */}
               </div>
 
               <Button variant="ghost" size="sm" onClick={() => setInspectedId(null)}>
